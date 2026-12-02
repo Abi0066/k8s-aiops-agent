@@ -30,12 +30,18 @@ data "aws_availability_zones" "available" {
 }
 
 # 3. Sous-réseaux Publics (Multi-AZ)
+#
+# `map_public_ip_on_launch = false` : rien dans cette architecture n'a besoin
+# d'une IP publique auto-attribuée. Les NAT Gateways utilisent leur Elastic
+# IP, un load balancer assigne la sienne, et les nœuds iront dans les
+# sous-réseaux privés. Laisser l'auto-attribution active exposerait toute
+# instance lancée par erreur dans ces sous-réseaux.
 resource "aws_subnet" "public" {
   count                   = var.az_count
   vpc_id                  = aws_vpc.main.id
   cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
   availability_zone       = data.aws_availability_zones.available.names[count.index]
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = false
 
   tags = {
     Name = "${var.environment}-public-${data.aws_availability_zones.available.names[count.index]}"

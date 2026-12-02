@@ -87,6 +87,7 @@ spec:
                   key: model
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           args:
@@ -124,6 +125,13 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
+            # /tmp et /root/.ollama restent inscriptibles : le serveur y écrit
+            # son journal et son état interne. Tout le reste du rootfs est en
+            # lecture seule.
+            - name: tmp
+              mountPath: /tmp
+            - name: ollama-home
+              mountPath: /root/.ollama
           resources:
             requests:
               memory: "256Mi"
@@ -139,6 +147,7 @@ spec:
           args: ["serve"]
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           env:
@@ -156,6 +165,10 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
+            - name: tmp
+              mountPath: /tmp
+            - name: ollama-home
+              mountPath: /root/.ollama
             - name: dri
               mountPath: /dev/dri
           resources:
@@ -193,6 +206,11 @@ spec:
           hostPath:
             path: /dev/dri
             type: DirectoryOrCreate
+        # Les deux seuls chemins inscriptibles du rootfs (voir container).
+        - name: tmp
+          emptyDir: {}
+        - name: ollama-home
+          emptyDir: {}
 ---
 # ---------------------------------------------------------------------------
 # 3. Service Ollama

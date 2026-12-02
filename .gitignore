@@ -2,7 +2,8 @@
 terraform/**/.terraform/
 terraform/**/*.tfstate
 terraform/**/*.tfstate.*
-terraform/**/.terraform.lock.hcl
+# .terraform.lock.hcl est VERSIONNÉ : il fige les versions et les checksums
+# des providers. L'ignorer rend le déploiement non reproductible.
 *.tfvars
 !example.tfvars
 

@@ -34,6 +34,7 @@ Flux général
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -96,6 +97,16 @@ LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "300"))
 # dès qu'une alerte y entre ou en sort (group_interval) : sans ce garde-fou,
 # une alerte déjà diagnostiquée repartirait pour 30 à 90 s d'inférence.
 DEDUP_WINDOW_S = float(os.environ.get("DEDUP_WINDOW_S", "600"))
+
+# Jeton partagé attendu dans l'en-tête `Authorization: Bearer ...`.
+#
+# Vide = webhook non configuré : on REFUSE les requêtes (503) au lieu
+# d'accepter n'importe qui. Un webhook ouvert est un chemin d'écriture : un
+# pod compromis pourrait forger une alerte, et l'agent a le droit de patcher
+# un Deployment. Le Secret est créé par scripts/ensure-secrets.sh ; il
+# est monté en `optional: true`, donc le pod démarre même sans lui et
+# répond 503 avec un message explicite.
+WEBHOOK_TOKEN = os.environ.get("WEBHOOK_TOKEN", "")
 
 # Auto-guérison (étape 4) : désactivée et en dry-run par défaut. Lue ici,
 # au chargement du module : une valeur invalide (facteur <= 1, plafond
@@ -337,6 +348,27 @@ def _new_alerts(alerts: List[Alert]) -> List[Alert]:
     return fresh
 
 
+def _bearer_token(request: Request) -> str:
+    """Extrait le jeton d'un en-tête `Authorization: Bearer <jeton>`.
+
+    Renvoie une chaîne vide si le schéma n'est pas Bearer : un client qui
+    envoie `Basic ...` n'est pas authentifié, il n'y a rien à comparer.
+    """
+    scheme, _, credentials = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return ""
+    return credentials.strip()
+
+
+def _webhook_is_authorized(request: Request) -> bool:
+    """Compare le jeton reçu au jeton attendu, en temps constant.
+
+    `hmac.compare_digest` évite qu'un attaquant déduise le jeton octet par
+    octet en mesurant le temps de réponse (attaque temporelle).
+    """
+    return hmac.compare_digest(_bearer_token(request), WEBHOOK_TOKEN)
+
+
 @app.post("/webhook", summary="Réception des alertes Alertmanager")
 async def webhook(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
     """Reçoit une notification Alertmanager et lance le diagnostic.
@@ -362,7 +394,29 @@ async def webhook(request: Request, background_tasks: BackgroundTasks) -> JSONRe
     **Les doublons.** Une alerte déjà prise en charge dans les
     `DEDUP_WINDOW_S` dernières secondes n'est pas réanalysée : elle est
     comptée dans `duplicates`.
+
+    **L'authentification.** Alertmanager envoie un jeton `Bearer`, monté
+    depuis le Secret `aiops-webhook-token`. Si `WEBHOOK_TOKEN` est absent,
+    l'endpoint refuse tout en `503` : un webhook ouvert est un chemin
+    d'écriture, pas un simple endpoint de lecture.
     """
+    if not WEBHOOK_TOKEN:
+        log.error(
+            "WEBHOOK_TOKEN absent : /webhook refuse les requêtes. "
+            "Lancer scripts/ensure-secrets.sh, puis redémarrer le pod."
+        )
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": "webhook authentication not configured"},
+        )
+
+    if not _webhook_is_authorized(request):
+        log.warning("Webhook refusé : jeton absent ou invalide.")
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"error": "unauthorized"},
+        )
+
     try:
         raw_body = await request.body()
         payload = json.loads(raw_body)
@@ -393,9 +447,28 @@ async def webhook(request: Request, background_tasks: BackgroundTasks) -> JSONRe
         len(firing),
     )
 
-    # On logge le payload brut : c'est la trace qui permet de vérifier
-    # "la chaîne fonctionne" d'un coup d'œil.
-    log.info("Payload reçu : %s", json.dumps(payload, ensure_ascii=False)[:2000])
+    # Journal structuré, jamais le payload brut : les annotations d'une alerte
+    # peuvent contenir des URLs internes, des noms d'hôtes ou des extraits de
+    # logs. Ce sont aussi les champs qu'un tiers contrôle s'il peut écrire
+    # dans une alerte — donc la surface d'injection de prompt. Six champs
+    # suffisent à prouver que la chaîne fonctionne.
+    log.info(
+        "Alertes : %s",
+        json.dumps(
+            [
+                {
+                    "alertname": alert.alertname,
+                    "status": alert.status,
+                    "fingerprint": alert.fingerprint,
+                    "startsAt": alert.startsAt,
+                    "namespace": alert.labels.get("namespace"),
+                    "pod": alert.labels.get("pod"),
+                }
+                for alert in group.alerts
+            ],
+            ensure_ascii=False,
+        ),
+    )
 
     if not firing:
         log.info("Aucune alerte 'firing' dans le payload : rien à diagnostiquer.")

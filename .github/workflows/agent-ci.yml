@@ -8,12 +8,12 @@
 
 name: agent-ci
 
+# Pas de filtre `paths:` : ce workflow sert de check requis sur `main`.
+# Voir le commentaire équivalent dans infra-ci.yml.
 on:
   push:
     branches: [main]
-    paths: ["agent/**", "app/**", ".github/workflows/agent-ci.yml"]
   pull_request:
-    paths: ["agent/**", "app/**", ".github/workflows/agent-ci.yml"]
 
 permissions:
   contents: read
@@ -25,10 +25,10 @@ jobs:
       run:
         working-directory: agent
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Même version que l'image Docker (python:3.12-slim).
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -37,10 +37,17 @@ jobs:
             agent/requirements-dev.txt
 
       - name: Installer les dépendances
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        run: pip install -r requirements.txt -r requirements-dev.txt -r ../app/requirements.txt
 
       - name: Lint (ruff)
         run: ruff check . ../app
 
       - name: Tests (pytest)
         run: pytest -q
+
+      # L'application de démonstration a son propre contrat (endpoints,
+      # métriques, /oom) et s'importe comme un module autonome : elle est donc
+      # testée depuis son propre dossier, pas depuis agent/.
+      - name: Tests (application de démonstration)
+        working-directory: app
+        run: python -m pytest -q

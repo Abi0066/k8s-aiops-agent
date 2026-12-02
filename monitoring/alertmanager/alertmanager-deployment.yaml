@@ -56,6 +56,12 @@ spec:
               mountPath: /etc/alertmanager
             - name: data
               mountPath: /alertmanager
+            # Jeton du webhook, lu par http_config.authorization.
+            # Monté dans un répertoire séparé (et non sous /etc/alertmanager)
+            # pour ne pas imbriquer deux volumes dans le même chemin.
+            - name: webhook-token
+              mountPath: /etc/alertmanager-token
+              readOnly: true
           resources:
             requests:
               memory: "64Mi"
@@ -85,6 +91,15 @@ spec:
             name: alertmanager-config
         - name: data
           emptyDir: {}
+        # `optional: false` est volontaire : sans le jeton, Alertmanager
+        # refuserait de charger sa configuration (credentials_file absent).
+        # Rester Pending avec l'événement « secret not found » est plus clair
+        # qu'un CrashLoopBackOff. Le Secret est créé par
+        # scripts/ensure-secrets.sh avant tout apply.
+        - name: webhook-token
+          secret:
+            secretName: aiops-webhook-token
+            optional: false
 ---
 apiVersion: v1
 kind: Service

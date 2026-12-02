@@ -100,6 +100,15 @@ metadata:
     app.kubernetes.io/part-of: k8s-aiops-agent
 spec:
   replicas: 1
+  # Recreate, pas RollingUpdate. Avec un seul replica, un rolling update fait
+  # coexister l'ancien et le nouveau pod quelques secondes — or chacun a sa
+  # propre mémoire d'anti-doublon et sa propre identité d'auto-guérison : une
+  # alerte pourrait être analysée deux fois, et deux patchs concurrents se
+  # marcheraient dessus (le verrou resourceVersion en refuserait un).
+  # Recreate accepte quelques secondes d'indisponibilité, assumées : les
+  # alertes restent dans Alertmanager et sont renvoyées (group_interval 1m).
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: aiops-agent
@@ -123,7 +132,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: aiops-agent
-          image: ghcr.io/abi0066/k8s-aiops-agent:sha-642e773
+          image: ghcr.io/abi0066/k8s-aiops-agent:sha-97983ba
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -164,6 +173,18 @@ spec:
             # Alertmanager renvoie son groupe.
             - name: DEDUP_WINDOW_S
               value: "600"
+            # Jeton partagé avec Alertmanager. `optional: true` : le pod
+            # démarre même si le Secret n'existe pas encore, et /webhook
+            # répond 503 avec un message explicite, au lieu de laisser le pod
+            # en CreateContainerConfigError. Le Secret est créé par
+            # scripts/ensure-secrets.sh (appelé par cluster-up et
+            # gitops-up), jamais versionné.
+            - name: WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: aiops-webhook-token
+                  key: token
+                  optional: true
             # Auto-guérison (étape 4). Sans ces variables, elle est
             # désactivée. Ici elle est activée en DRY-RUN : l'agent envoie
             # son patch avec dryRun=All, le serveur d'API le valide (droits,

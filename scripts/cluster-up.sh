@@ -44,6 +44,11 @@ fi
 # Note : le premier démarrage d'Ollama télécharge ~9 Go de modèle
 # (qwen2.5-coder:14b). C'est long, mais le PVC fait que ce n'est payé qu'une
 # fois.
+# Le jeton du webhook doit exister avant l'apply : Alertmanager monte le
+# Secret sans `optional`, et l'agent lit le jeton s'il est présent. Le script
+# est idempotent — il ne régénère jamais un jeton existant.
+"$REPO_ROOT/scripts/ensure-secrets.sh"
+
 log "Déploiement de la stack (kubectl apply -k deploy)..."
 kubectl apply -k deploy
 

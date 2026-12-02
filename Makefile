@@ -16,7 +16,7 @@ NAMESPACE    ?= aiops
 
 .PHONY: help setup cluster-up cluster-down build demo-crash demo-oom \
         status logs ports clean-images agent-logs agent-health test lint validate \
-        gitops-up gitops-sync gitops-status last-analysis
+        gitops-up gitops-sync gitops-status last-analysis grafana-password
 
 ## help : affiche cette aide
 help:
@@ -107,6 +107,13 @@ agent-health:
 last-analysis:
 	@./scripts/last-analysis.sh
 
+## grafana-password : affiche le mot de passe admin Grafana (local uniquement)
+# Le mot de passe vit dans un Secret, jamais dans Git. Cette cible existe pour
+# que `make cluster-up` reste utilisable sans fouiller l'API Kubernetes.
+grafana-password:
+	@kubectl -n $(NAMESPACE) get secret aiops-grafana-admin \
+		-o jsonpath='{.data.password}' | base64 -d; echo
+
 ## ports : affiche les URL d'accès aux services
 ports:
 	@echo "  Application : http://localhost:30090/health"
@@ -119,9 +126,10 @@ ports:
 	@echo "    puis http://localhost:8080/docs (documentation interactive)"
 	@echo ""
 
-## test : lance les tests unitaires de l'agent (sans cluster)
+## test : lance les tests unitaires de l'agent et de l'application (sans cluster)
 test:
 	@cd agent && python3 -m pytest -q
+	@cd app && python3 -m pytest -q
 
 ## lint : vérifie le code Python (agent et application) avec ruff
 # Lancé depuis agent/ : l'application n'a pas de configuration ruff propre,

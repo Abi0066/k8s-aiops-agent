@@ -71,6 +71,18 @@ receivers:
         # aujourd'hui que les alertes actives ; la résolution servira à
         # confirmer qu'une remédiation automatique a fonctionné.
         send_resolved: true
+        # Authentification du webhook : sans ce jeton, n'importe quel pod du
+        # cluster pourrait forger une alerte et déclencher une analyse — voire
+        # un patch de Deployment via l'auto-guérison. Le fichier est monté
+        # depuis le Secret `aiops-webhook-token`, créé une fois par
+        # scripts/ensure-secrets.sh.
+        #
+        # Le Secret est monté en `optional: false` : sans lui, Alertmanager
+        # reste Pending au lieu de démarrer avec une configuration invalide.
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager-token/token
 
 # Inhibition : une alerte grave masque les alertes moins graves sur la même
 # ressource. C'est ce qui évite que l'agent analyse 5 alertes quand le pod

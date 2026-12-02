@@ -5,7 +5,18 @@
 #   - on n'installe PAS les dépendances de l'application de démo ;
 #   - le code est un paquet (app/), pas un fichier unique.
 
-FROM python:3.12-slim
+# Épinglée par DIGEST (voir app/Dockerfile pour le raisonnement) : le tag
+# `3.12-slim` est mobile, le digest ne l'est pas. Dependabot met à jour.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+# Même correctif que dans app/Dockerfile : libzstd1 1.5.7+dfsg-1 porte
+# CVE-2026-124851 (HIGH). On installe la version corrigée pour garder le
+# scan Trivy bloquant, sans ignorer la CVE. À retirer quand l'image de base
+# l'embarque.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1

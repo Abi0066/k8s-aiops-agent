@@ -1,134 +1,134 @@
-[🇬🇧 English version](README.en.md)
+[🇫🇷 Version française](README.fr.md)
 
-# K8s AI Ops Agent — Diagnostic et auto-guérison d'incidents Kubernetes avec un agent IA local
+# K8s AI Ops Agent — Diagnosing and self-healing Kubernetes incidents with a local AI agent
 
-> **Projet en cours — étapes 1 à 6 terminées.**
-> Construit comme projet d'apprentissage pour comprendre chaque brique de bout en bout.
+> **v1.0.0 — steps 1 to 6 complete, scope closed.**
+> Built as a learning project to understand every building block from end to end.
+> What comes next (a persistent work queue, an evaluation harness, EKS) is listed
+> under [Known limitations](#known-limitations): it is not planned for this release.
 
 [![agent-ci](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/agent-ci.yml/badge.svg)](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/agent-ci.yml)
 [![infra-ci](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/infra-ci.yml/badge.svg)](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/infra-ci.yml)
 [![images-release](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/images-release.yml/badge.svg)](https://github.com/Abi0066/k8s-aiops-agent/actions/workflows/images-release.yml)
 
-**Sommaire** — [Aperçu](#aperçu) · [Le problème](#le-problème) ·
-[Architecture](#architecture) · [Prérequis](#prérequis) ·
-[Démarrage rapide](#démarrage-rapide) · [GitOps](#déploiement-gitops) ·
-[CI/CD](#cicd-des-images) · [Configuration de l'agent](#configuration-de-lagent) ·
-[Tests](#tests-et-vérifications) · [Structure](#structure-du-dépôt) ·
-[Étapes](#étapes-du-projet) · [Choix techniques](#choix-techniques-et-justification) ·
-[Dépannage](#dépannage) · [Limites](#limites-connues) · [Licence](#licence).
+**Table of contents** — [Overview](#overview) · [The problem](#the-problem) ·
+[Architecture](#architecture) · [Prerequisites](#prerequisites) ·
+[Quick start](#quick-start) · [GitOps](#gitops-deployment) ·
+[CI/CD](#image-cicd) · [Agent configuration](#agent-configuration) ·
+[Tests](#tests-and-checks) · [Layout](#repository-layout) ·
+[Steps](#project-steps) · [Technical choices](#technical-choices-and-rationale) ·
+[Troubleshooting](#troubleshooting) · [Limitations](#known-limitations) · [License](#license).
 
-## Le problème
+## The problem
 
-Quand une application Kubernetes plante, la chaîne de diagnostic est aujourd'hui
-manuelle : on regarde `kubectl describe pod`, on fouille les logs, on croise avec
-Grafana, on conjecture. Sur un incident réel en production, ce travail prend
-des minutes — et l'astreinte nocturne, c'est une charge mentale supplémentaire.
+When a Kubernetes application crashes, the diagnostic chain is still manual
+today: you look at `kubectl describe pod`, dig through the logs, cross-check
+with Grafana, and guess. On a real production incident, this work takes
+minutes — and night on-call adds extra mental load.
 
-Ce projet automatise la partie *diagnostic* : un agent IA local reçoit les
-alertes, collecte les preuves (logs, événements, métriques, état du pod) et
-propose une cause racine. Depuis l'étape 4, il corrige aussi lui-même
-l'incident qu'il sait trancher avec certitude (un conteneur tué pour
-dépassement de mémoire) — en mode `dry-run` par défaut, jamais en écriture
-directe sans décision humaine.
+This project automates the *diagnosis* part: a local AI agent receives the
+alerts, collects the evidence (logs, events, metrics, pod state) and proposes
+a root cause. Since step 4, it also fixes by itself the incident it can settle
+with certainty (a container killed for exceeding its memory limit) — in
+`dry-run` mode by default, never writing directly without a human decision.
 
-## Aperçu
+## Overview
 
-**Le tableau de bord** agrège les signaux que l'agent collecte : requêtes,
-redémarrages, mémoire, statut des pods, latence, CPU. Les pics de mémoire
-correspondent aux OOMKill provoqués par la démo.
+**The dashboard** aggregates the signals the agent collects: requests,
+restarts, memory, pod status, latency, CPU. The memory spikes correspond to
+the OOMKills triggered by the demo.
 
-![Tableau de bord Grafana : requêtes par seconde, redémarrages, mémoire du pod, statut, latence p95/p99, requêtes par endpoint et CPU/mémoire](docs/screenshots/grafana-dashboard.png)
+![Grafana dashboard: requests per second, restarts, pod memory, status, p95/p99 latency, requests per endpoint and CPU/memory](docs/screenshots/grafana-dashboard.png)
 
-**La détection** — Prometheus charge les trois groupes de règles. Un seul
-OOMKill suffit à faire passer `DemoAppOOMKilled` en `FIRING`, sans attendre une
-boucle de redémarrages.
+**Detection** — Prometheus loads the three rule groups. A single OOMKill is
+enough to move `DemoAppOOMKilled` to `FIRING`, without waiting for a restart
+loop.
 
-![Page Alerts de Prometheus : DemoAppOOMKilled en FIRING, les autres règles inactives](docs/screenshots/prometheus-alertes.png)
+![Prometheus Alerts page: DemoAppOOMKilled in FIRING, the other rules inactive](docs/screenshots/prometheus-alertes.png)
 
-**Le diagnostic** — l'agent croise les preuves, tranche `OOMKilled` avec une
-confiance `high`, et prépare un patch `128Mi → 192Mi`. En `dry-run`, le serveur
-d'API valide le patch sans l'enregistrer : la limite reste `128Mi` et aucune
-annotation n'est écrite.
+**Diagnosis** — the agent cross-checks the evidence, settles on `OOMKilled`
+with `high` confidence, and prepares a `128Mi → 192Mi` patch. In `dry-run`,
+the API server validates the patch without recording it: the limit stays
+`128Mi` and no annotation is written.
 
-![Extrait d'ANALYSIS_RESULT : verdict OOMKilled, remédiation dry-run de 128Mi vers 192Mi, limite toujours à 128Mi](docs/screenshots/analyse-oom.png)
+![Excerpt from ANALYSIS_RESULT: OOMKilled verdict, dry-run remediation from 128Mi to 192Mi, limit still 128Mi](docs/screenshots/analyse-oom.png)
 
-**La boucle complète** — quatre crashes, l'état du pod, l'attente de l'alerte,
-puis le verdict de l'agent. L'enregistrement est accéléré : la pause visible
-correspond au `for: 1m` de la règle et à l'inférence du LLM local.
+**The full loop** — four crashes, the pod state, the wait for the alert, then
+the agent's verdict. The recording is sped up: the visible pause corresponds
+to the rule's `for: 1m` and to the local LLM inference.
 
-![Démonstration en terminal : quatre crashes, l'état du pod, l'attente de l'alerte, puis le diagnostic de l'agent](docs/screenshots/demo.gif)
+![Terminal demo: four crashes, the pod state, the wait for the alert, then the agent's diagnosis](docs/screenshots/demo.gif)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph K8s["Cluster Kubernetes (kind)"]
-        App["Application de démo<br/>demo-app"]
+    subgraph K8s["Kubernetes cluster (kind)"]
+        App["Demo application<br/>demo-app"]
         Prom["Prometheus<br/>+ cAdvisor"]
         KSM["kube-state-metrics"]
         Grafana["Grafana"]
         AM["Alertmanager"]
-        Agent["Agent IA<br/>FastAPI :8080"]
+        Agent["AI agent<br/>FastAPI :8080"]
         Ollama["Ollama<br/>qwen2.5-coder:14b"]
     end
 
-    App -->|métriques /metrics| Prom
-    KSM -->|état des pods| Prom
-    Prom -->|alerte| AM
+    App -->|metrics /metrics| Prom
+    KSM -->|pod state| Prom
+    Prom -->|alert| AM
     AM -->|POST /webhook| Agent
-    Agent -->|logs, événements, pods| K8s
-    Agent -->|requêtes PromQL| Prom
-    Agent -->|prompt + preuves| Ollama
-    Ollama -->|cause racine| Agent
-    Agent -.->|OOMKill : limite mémoire relevée| App
+    Agent -->|logs, events, pods| K8s
+    Agent -->|PromQL queries| Prom
+    Agent -->|prompt + evidence| Ollama
+    Ollama -->|root cause| Agent
+    Agent -.->|OOMKill: memory limit raised| App
     Grafana --> Prom
 ```
 
-Le chemin d'un incident, de bout en bout :
+The path of an incident, end to end:
 
 ```mermaid
 sequenceDiagram
-    participant U as Utilisateur
+    participant U as User
     participant App as demo-app
     participant Prom as Prometheus
     participant AM as Alertmanager
-    participant Ag as Agent IA
+    participant Ag as AI agent
     participant Oll as Ollama
-    participant K8s as API Kubernetes
+    participant K8s as Kubernetes API
 
     U->>App: GET /crash
-    Note over App: le process meurt (exit 1)<br/>Kubernetes redémarre le pod
+    Note over App: the process dies (exit 1)<br/>Kubernetes restarts the pod
     Prom->>Prom: increase(restarts[5m]) > 3
     Prom->>AM: DemoAppCrashLooping (firing)
-    AM->>Ag: POST /webhook (format v4)
-    Ag-->>AM: 200 immédiat
+    AM->>Ag: POST /webhook (v4 format)
+    Ag-->>AM: 200 immediate
     Note over Ag: BackgroundTask
     Ag->>K8s: pod + logs + events
-    Ag->>Prom: métriques (exit code, mémoire)
-    Ag->>Oll: prompt + preuves
-    Oll-->>Ag: cause racine en 3 phrases
-    Ag->>Ag: journalise le diagnostic
+    Ag->>Prom: metrics (exit code, memory)
+    Ag->>Oll: prompt + evidence
+    Oll-->>Ag: root cause in 3 sentences
+    Ag->>Ag: logs the diagnosis
 ```
 
-> L'agent répond `200` **avant** d'avoir analysé quoi que ce soit. Alertmanager
-> a un timeout de 10 s ; sans cette réponse immédiate, il couperait la
-> connexion et réessaierait en boucle. Le traitement se fait dans une
-> `BackgroundTask` FastAPI.
+> The agent answers `200` **before** analyzing anything. Alertmanager has a
+> 10 s timeout; without this immediate response, it would cut the connection
+> and retry in a loop. The processing happens in a FastAPI `BackgroundTask`.
 
-## Prérequis
+## Prerequisites
 
-| Besoin | Version | Pourquoi |
+| Need | Version | Why |
 |---|---|---|
-| Podman **ou** Docker | Podman 3.0+ / Docker 20.10+ | Runtime de conteneurs pour `kind` |
-| `br_netfilter` | noyau | Fait passer le trafic des pods dans iptables. Sans lui, le réseau interne K8s est cassé |
-| Instances inotify | noyau, 512 au moins | containerd en ouvre une par conteneur pour être prévenu des OOMKill. À la valeur par défaut (128), la session peut les avoir déjà consommées : containerd n'arrive plus à s'abonner, un pod tué par manque de mémoire apparaît `Error` au lieu de `OOMKilled`, et l'auto-guérison ne se déclenche pas. La valeur courante se lit avec `cat /proc/sys/fs/inotify/max_user_instances` |
-| `make` | — | Point d'entrée des scripts |
-| Python | 3.12 | Facultatif : tests et lint en local (`make test lint`) |
-| RAM libre | ~12 Go | Ollama charge un modèle de 14 milliards de paramètres |
-| Espace disque | ~15 Go | images, archives de chargement et modèle Ollama |
-| Accès réseau | `ghcr.io` (et `github.com` pour GitOps) | le kubelet tire les images du registre ; sans réseau, `make build` devient nécessaire |
+| Podman **or** Docker | Podman 3.0+ / Docker 20.10+ | Container runtime for `kind` |
+| `br_netfilter` | kernel | Routes pod traffic through iptables. Without it, the internal K8s network is broken |
+| inotify instances | kernel, at least 512 | containerd opens one per container to be notified of OOMKills. At the default value (128), the session may already have consumed them: containerd can no longer subscribe, a pod killed for lack of memory appears as `Error` instead of `OOMKilled`, and self-healing does not trigger. The current value can be read with `cat /proc/sys/fs/inotify/max_user_instances` |
+| `make` | — | Script entry point |
+| Python | 3.12 | Optional: local tests and lint (`make test lint`) |
+| Free RAM | ~12 GB | Ollama loads a 14-billion-parameter model |
+| Disk space | ~15 GB | images, load archives and the Ollama model |
+| Network access | `ghcr.io` (and `github.com` for GitOps) | the kubelet pulls images from the registry; without network, `make build` becomes necessary |
 
-Sur Fedora :
+On Fedora:
 
 ```bash
 sudo modprobe br_netfilter
@@ -138,139 +138,134 @@ echo fs.inotify.max_user_instances=512 | sudo tee /etc/sysctl.d/99-kind.conf
 systemctl --user enable --now podman.socket
 ```
 
-## Démarrage rapide
+## Quick start
 
 ```bash
-make setup        # installe kind + kubectl dans ~/.local/bin (sans root)
-make cluster-up   # crée le cluster et déploie la stack (images tirées de GHCR)
-make demo-crash   # provoque un incident et affiche le diagnostic
+make setup        # installs kind + kubectl into ~/.local/bin (no root)
+make cluster-up   # creates the cluster and deploys the stack (images pulled from GHCR)
+make demo-crash   # triggers an incident and shows the diagnosis
 ```
 
-`make gitops-up` remplace `make cluster-up` pour un déploiement piloté par
-Git : voir [Déploiement GitOps](#déploiement-gitops).
+`make gitops-up` replaces `make cluster-up` for a Git-driven deployment: see
+[GitOps deployment](#gitops-deployment).
 
-> **Premier démarrage :** Ollama télécharge le modèle `qwen2.5-coder:14b`
-> (~9 Go) avant d'être prêt. Comptez plusieurs minutes selon la connexion ;
-> pour suivre le téléchargement :
+> **First start:** Ollama downloads the `qwen2.5-coder:14b` model (~9 GB)
+> before it is ready. Allow several minutes depending on your connection; to
+> follow the download:
 > `kubectl -n aiops logs deploy/ollama -c pull-model -f`.
 >
-> **Après une modification du code**, un `git push` sur `main` suffit : GitHub
-> Actions construit et publie les images, puis Flux déploie le nouveau tag.
-> Pour travailler hors ligne, `make build` construit le tag du manifest et le
-> charge dans le nœud.
+> **After a code change**, a `git push` to `main` is enough: GitHub Actions
+> builds and publishes the images, then Flux deploys the new tag. To work
+> offline, `make build` builds the manifest's tag and loads it into the node.
 
-Puis ouvrez :
+Then open:
 
-| Service | URL | Identifiants |
+| Service | URL | Credentials |
 |---|---|---|
 | Application | <http://localhost:30090/health> | — |
 | Prometheus | <http://localhost:30093> | — |
-| Grafana | <http://localhost:30094> | `admin` / `admin` |
-| Agent IA | <http://localhost:8080/docs> (après `port-forward`) | — |
+| Grafana | <http://localhost:30094> | `admin` / password from `make grafana-password` |
+| AI agent | <http://localhost:8080/docs> (after `port-forward`) | — |
 
-L'agent n'est **pas** exposé sur l'hôte : c'est un service interne au cluster.
-Pour voir sa documentation interactive (FastAPI la génère automatiquement) :
+The agent is **not** exposed on the host: it is an internal cluster service.
+To see its interactive documentation (generated automatically by FastAPI):
 
 ```bash
 kubectl -n aiops port-forward svc/aiops-agent 8080:8080
-# puis ouvrir http://localhost:8080/docs
+# then open http://localhost:8080/docs
 ```
 
-## Déploiement GitOps
+## GitOps deployment
 
-`make cluster-up` applique les manifests **du disque** : pratique pour
-développer, mais ce qui tourne dépend de qui a lancé quoi, depuis quelle
-copie du dépôt. En GitOps, le cluster applique lui-même **ce qui est dans
-Git**. Un changement passe par un commit, se relit dans une pull request, et
-s'annule par un `git revert`.
+`make cluster-up` applies the manifests **from disk**: handy for development,
+but what runs depends on who launched what, from which copy of the repository.
+In GitOps, the cluster applies **what is in Git** itself. A change goes through
+a commit, is reviewed in a pull request, and is undone with a `git revert`.
 
 ```bash
-make gitops-up    # installe Flux, qui déploie la stack depuis la branche main
+make gitops-up    # installs Flux, which deploys the stack from the main branch
 make gitops-status
 ```
 
 ```mermaid
 flowchart LR
-    Dev["git push"] --> GH["Dépôt GitHub"]
-    subgraph K8s["Cluster kind"]
+    Dev["git push"] --> GH["GitHub repository"]
+    subgraph K8s["kind cluster"]
         subgraph Flux["namespace flux-system"]
             SC["source-controller<br/>GitRepository"]
             KC["kustomize-controller<br/>Kustomization"]
         end
-        Stack["namespace aiops<br/>la stack des étapes 1 à 4"]
+        Stack["namespace aiops<br/>the step 1-4 stack"]
     end
-    SC -->|interroge toutes les minutes| GH
-    SC -->|archive du commit| KC
-    KC -->|kustomize build deploy/<br/>puis apply| Stack
+    SC -->|polls every minute| GH
+    SC -->|commit archive| KC
+    KC -->|kustomize build deploy/<br/>then apply| Stack
 ```
 
-Les deux objets qui décrivent la synchronisation sont dans
-[`deploy/flux-sync.yaml`](deploy/flux-sync.yaml) :
+The two objects describing the sync are in
+[`deploy/flux-sync.yaml`](deploy/flux-sync.yaml):
 
-| Objet | Rôle | Réglage clé |
+| Object | Role | Key setting |
 |---|---|---|
-| `GitRepository` | quoi surveiller : un dépôt, une branche | `interval: 1m` : un push est déployé en une minute au plus |
-| `Kustomization` | quoi appliquer : le dossier `deploy/` | `prune: true`, `wait: true`, `interval: 5m` |
+| `GitRepository` | what to watch: a repository, a branch | `interval: 1m`: a push is deployed within a minute |
+| `Kustomization` | what to apply: the `deploy/` folder | `prune: true`, `wait: true`, `interval: 5m` |
 
-Ce que ces réglages apportent :
+What these settings bring:
 
-- **une seule source de vérité.** `deploy/kustomization.yaml` assemble
-  `manifests/` et `monitoring/`. `make cluster-up` (`kubectl apply -k deploy`)
-  et Flux appliquent exactement le même rendu ;
-- **la correction de dérive.** Toutes les 5 minutes, Flux réapplique Git même
-  sans nouveau commit. Un `kubectl scale` ou un `kubectl edit` fait à la main
-  est annulé : pour changer le cluster, on change Git ;
-- **le nettoyage (`prune`).** Un objet retiré de Git est supprimé du cluster.
-  Avec un simple `kubectl apply`, il resterait orphelin ;
-- **un état vérifiable.** `make gitops-status` affiche le commit appliqué
-  (`Applied revision: main@sha1:…`) ; la Kustomization n'est `Ready` que
-  lorsque tous les objets le sont (`wait: true`), pas seulement acceptés par
-  l'API.
+- **a single source of truth.** `deploy/kustomization.yaml` assembles
+  `manifests/` and `monitoring/`. `make cluster-up` (`kubectl apply -k deploy`)
+  and Flux apply exactly the same render;
+- **drift correction.** Every 5 minutes, Flux reapplies Git even without a new
+  commit. A manual `kubectl scale` or `kubectl edit` is undone: to change the
+  cluster, you change Git;
+- **cleanup (`prune`).** An object removed from Git is deleted from the
+  cluster. With a plain `kubectl apply`, it would stay orphaned;
+- **a verifiable state.** `make gitops-status` shows the applied commit
+  (`Applied revision: main@sha1:…`); the Kustomization is `Ready` only when
+  all objects are (`wait: true`), not merely accepted by the API.
 
-Les deux comportements qui distinguent GitOps d'un `kubectl apply` ont été
-mesurés sur le cluster, pas seulement lus dans la configuration :
+The two behaviours that distinguish GitOps from a `kubectl apply` were
+measured on the cluster, not just read in the configuration:
 
-| Test | Commande | Résultat observé |
+| Test | Command | Observed result |
 |---|---|---|
-| Correction de dérive | `kubectl -n aiops scale deploy/demo-app --replicas=3` | retour à 1 réplica en **311 s**, sans autre action |
-| `prune` | ConfigMap ajouté puis retiré de Git | créé par Flux, puis supprimé (`NotFound`) |
+| Drift correction | `kubectl -n aiops scale deploy/demo-app --replicas=3` | back to 1 replica in **311 s**, with no other action |
+| `prune` | ConfigMap added then removed from Git | created by Flux, then deleted (`NotFound`) |
 
-La dérive n'est pas corrigée instantanément : elle attend le prochain cycle de
-la Kustomization (`interval: 5m`). C'est le prix de l'intervalle — un
-`make gitops-sync` force la réconciliation quand l'attente gêne.
+Drift is not corrected instantly: it waits for the next Kustomization cycle
+(`interval: 5m`). That is the price of the interval — `make gitops-sync` forces
+reconciliation when the wait is inconvenient.
 
-Pour forcer une synchronisation sans attendre l'intervalle :
+To force a sync without waiting for the interval:
 
 ```bash
 git push
-make gitops-sync   # récupère le dernier commit et l'applique
+make gitops-sync   # fetches the latest commit and applies it
 ```
 
-Pour suivre un fork, ou une branche en cours de revue :
+To follow a fork, or a branch under review:
 
 ```bash
 make gitops-up GITOPS_REPO_URL=https://github.com/<vous>/k8s-aiops-agent GITOPS_BRANCH=ma-branche
 ```
 
-`flux-sync.yaml` n'est volontairement **pas** synchronisé par Flux lui-même :
-il remettrait l'URL du dépôt principal à chaque cycle, et un fork ne pourrait
-plus se déployer depuis sa propre branche. Le script l'applique une fois,
-avec l'URL et la branche demandées.
+`flux-sync.yaml` is deliberately **not** synced by Flux itself: it would reset
+the main repository URL on every cycle, and a fork could no longer deploy from
+its own branch. The script applies it once, with the requested URL and branch.
 
-> **Fork :** les noms d'images (`ghcr.io/abi0066/…`) sont écrits en dur dans
-> le workflow et dans les manifests. Un fork doit les remplacer par son propre
-> espace de noms GHCR, sinon il déploiera les images de ce dépôt. Le reste
-> (URL et branche) se règle avec `GITOPS_REPO_URL` et `GITOPS_BRANCH`.
+> **Fork:** the image names (`ghcr.io/abi0066/…`) are hard-coded in the
+> workflow and in the manifests. A fork must replace them with its own GHCR
+> namespace, otherwise it will deploy this repository's images. The rest
+> (URL and branch) is set with `GITOPS_REPO_URL` and `GITOPS_BRANCH`.
 
-> **Les images viennent de GHCR.** Le kubelet les tire du registre
-> (`imagePullPolicy: IfNotPresent`) ; `make build` reste le repli hors ligne.
-> Voir [CI/CD des images](#cicd-des-images).
+> **Images come from GHCR.** The kubelet pulls them from the registry
+> (`imagePullPolicy: IfNotPresent`); `make build` remains the offline fallback.
+> See [Image CI/CD](#image-cicd).
 
-## CI/CD des images
+## Image CI/CD
 
-Jusqu'à l'étape 5, un `git push` changeait les manifests mais pas le code
-exécuté : les images ne vivaient que sur la machine. L'étape 6 ferme la
-boucle.
+Until step 5, a `git push` changed the manifests but not the executed code:
+the images only lived on the machine. Step 6 closes the loop.
 
 ```mermaid
 sequenceDiagram
@@ -281,219 +276,227 @@ sequenceDiagram
     participant Flux as Flux
     participant K as kubelet
 
-    Dev->>CI: push sur app/ ou agent/
-    CI->>CI: build demo-app et agent
+    Dev->>CI: push to app/ or agent/
+    CI->>CI: build demo-app and agent
     CI->>Reg: push :sha-<commit>
     CI->>Git: commit « chore(images) »
-    Flux->>Git: récupère le commit
-    Flux->>K: nouveau tag dans le Deployment
-    K->>Reg: tirage de l'image
+    Flux->>Git: fetches the commit
+    Flux->>K: new tag in the Deployment
+    K->>Reg: image pull
 ```
 
-| Décision | Choix | Raison |
+| Decision | Choice | Reason |
 |---|---|---|
-| Tag | `sha-<7>` immuable | un tag publié ne change jamais de contenu ; l'image est reliée à un commit |
-| Mise à jour du manifest | commit automatique par la CI | Flux reste à deux contrôleurs, aucun jeton d'écriture dans le cluster |
-| Visibilité | packages publics | le kubelet tire sans secret ; un package privé demanderait un `imagePullSecret` |
-| Repli local | `make build` | construit le tag du manifest et le charge dans kind, pour travailler hors ligne |
+| Tag | immutable `sha-<7>` | a published tag never changes content; the image is tied to a commit |
+| Manifest update | automatic commit by the CI | Flux stays at two controllers, no write token in the cluster |
+| Visibility | public packages | the kubelet pulls without a secret; a private package would require an `imagePullSecret` |
+| Local fallback | `make build` | builds the manifest tag and loads it into kind, to work offline |
 
-Le workflow (`.github/workflows/images-release.yml`) se déclenche sur un push
-vers `main` touchant `app/**`, `agent/**` ou le workflow lui-même.
-`workflow_dispatch` permet de publier sans changement de code. Une pull
-request ne publie rien : seuls les commits de `main` produisent des images.
+Every image is scanned by **Trivy** in `infra-ci` before anything is published:
+a fixable `CRITICAL` or `HIGH` CVE fails the pipeline. Dependency and base-image
+updates are proposed weekly by Dependabot (`.github/dependabot.yml`) — an image
+pinned by digest without an update mechanism is vulnerable forever.
 
-Deux réglages du dépôt sont nécessaires, une seule fois :
+The workflow (`.github/workflows/images-release.yml`) triggers on a push to
+`main` touching `app/**`, `agent/**` or the workflow itself.
+`workflow_dispatch` publishes without a code change. A pull request publishes
+nothing: only commits on `main` produce images.
 
-- **Settings → Actions → General → Workflow permissions** : « Read and write
-  permissions ». Sans cela, le job de bump ne peut pas pousser son commit.
-- **Visibilité des packages** : publics, pour que le kubelet tire sans
+Two repository settings are needed, once:
+
+- **Settings → Actions → General → Workflow permissions**: "Read and write
+  permissions". Without it, the bump job cannot push its commit.
+- **Package visibility**: public, so the kubelet pulls without an
   `imagePullSecret`.
 
-Vérifié de bout en bout : le commit `642e773` a produit l'image
-`sha-642e773` (digest `sha256:d8bfa2…`), le commit de bump `0976317`, et le
-pod alors en service (`demo-app-6f84…`) répondait avec cette image. Le build
-précédent (`sha-c6591b9`) avait un autre digest : deux commits, deux images
-distinctes.
+Verified end to end: commit `642e773` produced image `sha-642e773`
+(digest `sha256:d8bfa2…`), bump commit `0976317`, and the pod then in service
+(`demo-app-6f84…`) answered with that image. The previous build
+(`sha-c6591b9`) had a different digest: two commits, two distinct images.
 
-Trois pièges rencontrés, et ce qu'ils apprennent :
+Three pitfalls encountered, and what they teach:
 
-- **Un push fait avec `GITHUB_TOKEN` ne déclenche aucun autre workflow.**
-  C'est ce qui empêche le commit de bump de relancer la CI en boucle.
-- **Modifier un fichier de `.github/workflows/` exige le scope `workflow`**
-  sur le jeton Git, même avec `repo` : GitHub protège l'ajout de workflows.
-- **GHCR répond `401` à un `curl` brut, même pour une image publique.** Le
-  protocole Docker Registry v2 demande d'abord un jeton anonyme ; le vrai
-  test est `podman pull` sans être connecté.
+- **A push made with `GITHUB_TOKEN` triggers no other workflow.** This is what
+  prevents the bump commit from restarting the CI in a loop.
+- **Editing a file in `.github/workflows/` requires the `workflow` scope** on
+  the Git token, even with `repo`: GitHub protects workflow additions.
+- **GHCR answers `401` to a raw `curl`, even for a public image.** The Docker
+  Registry v2 protocol first asks for an anonymous token; the real test is
+  `podman pull` while not logged in.
 
-## Configuration de l'agent
+## Agent configuration
 
-Tout se règle par variables d'environnement dans
-[`manifests/aiops-agent.yaml`](manifests/aiops-agent.yaml). Le tableau donne
-la valeur par défaut du code ; le manifest ne s'en écarte que pour
-`AUTOHEAL_MEMORY_MAX`.
+Everything is set through environment variables in
+[`manifests/aiops-agent.yaml`](manifests/aiops-agent.yaml). The table gives the
+code default; the manifest only departs from it for `AUTOHEAL_MEMORY_MAX`.
 
-| Variable | Défaut | Rôle |
+| Variable | Default | Role |
 |---|---|---|
-| `OLLAMA_URL` | `http://ollama.aiops.svc.cluster.local:11434` | API du modèle |
-| `PROMETHEUS_URL` | `http://prometheus.aiops.svc.cluster.local:9090` | source des métriques |
-| `OLLAMA_MODEL` | `qwen2.5-coder:14b` | modèle utilisé (défini aussi dans la ConfigMap `ollama-config`) |
-| `WATCHED_NAMESPACE` | `aiops` | namespace analysé quand l'alerte n'en porte pas |
-| `LLM_TIMEOUT` | `300` s | délai maximal d'une inférence |
-| `DEDUP_WINDOW_S` | `600` s | fenêtre anti-doublon |
-| `LOG_LEVEL` | `INFO` | verbosité des logs |
-| `AUTOHEAL_ENABLED` | `false` | active l'action corrective |
-| `AUTOHEAL_DRY_RUN` | `true` | `dryRun=All` : le patch est validé sans être écrit |
-| `AUTOHEAL_MEMORY_FACTOR` | `1.5` | nouvelle limite = ancienne × facteur |
-| `AUTOHEAL_MEMORY_MAX` | `1Gi` (manifest : `512Mi`) | plafond de la limite |
-| `AUTOHEAL_COOLDOWN_S` | `3600` s | une action par Deployment et par fenêtre |
+| `OLLAMA_URL` | `http://ollama.aiops.svc.cluster.local:11434` | model API |
+| `PROMETHEUS_URL` | `http://prometheus.aiops.svc.cluster.local:9090` | metrics source |
+| `OLLAMA_MODEL` | `qwen2.5-coder:14b` | model used (also defined in the `ollama-config` ConfigMap) |
+| `WATCHED_NAMESPACE` | `aiops` | namespace analyzed when the alert carries none |
+| `LLM_TIMEOUT` | `300` s | maximum inference time |
+| `DEDUP_WINDOW_S` | `600` s | deduplication window |
+| `WEBHOOK_TOKEN` | empty (everything refused) | shared token required by `/webhook`; read from the `aiops-webhook-token` Secret |
+| `LOG_LEVEL` | `INFO` | log verbosity |
+| `AUTOHEAL_ENABLED` | `false` | enables the corrective action |
+| `AUTOHEAL_DRY_RUN` | `true` | `dryRun=All`: the patch is validated without being written |
+| `AUTOHEAL_MEMORY_FACTOR` | `1.5` | new limit = old limit × factor |
+| `AUTOHEAL_MEMORY_MAX` | `1Gi` (manifest: `512Mi`) | limit ceiling |
+| `AUTOHEAL_COOLDOWN_S` | `3600` s | one action per Deployment per window |
 
-Une valeur invalide (`AUTOHEAL_MEMORY_FACTOR=1`, `AUTOHEAL_MEMORY_MAX=abc`)
-fait **échouer le démarrage** du pod : l'erreur apparaît tout de suite, pas au
-premier incident. Les booléens sont stricts : seuls `1`, `true`, `yes` et
-`on` activent `AUTOHEAL_ENABLED` ; une faute de frappe comme `oui` laisse le
-système inactif, et toute valeur non reconnue pour `AUTOHEAL_DRY_RUN` laisse
-le dry-run.
+`WEBHOOK_TOKEN` is not an ordinary setting: it is read from a Secret created by
+`scripts/ensure-secrets.sh`, which `make cluster-up` and `make gitops-up`
+call. While it is missing, `/webhook` answers `503` — the endpoint refuses
+everything rather than accepting anyone. To rotate it: delete the Secret, rerun
+the script, then restart both pods (agent and Alertmanager), since each holds the
+old value in memory.
 
-L'application de démonstration n'a qu'un réglage : `OOM_ALLOC_MB` (120 Mio),
-la quantité allouée par `/oom`. Avec la limite de `128Mi`, elle provoque
-l'OOMKill ; avec les `192Mi` d'après auto-guérison, la même requête passe.
+An invalid value (`AUTOHEAL_MEMORY_FACTOR=1`, `AUTOHEAL_MEMORY_MAX=abc`)
+makes the pod **fail at startup**: the error shows up immediately, not on the
+first incident. Booleans are strict: only `1`, `true`, `yes` and `on` enable
+`AUTOHEAL_ENABLED`; a typo such as `oui` leaves the system inactive, and any
+unrecognized value for `AUTOHEAL_DRY_RUN` keeps dry-run.
 
-## Tests et vérifications
+The demo application has a single setting: `OOM_ALLOC_MB` (120 MiB), the amount
+allocated by `/oom`. With the `128Mi` limit, it triggers the OOMKill; with the
+`192Mi` after self-healing, the same request succeeds.
 
-Les tests unitaires et `make validate` ne demandent aucun cluster.
+## Tests and checks
+
+Unit tests and `make validate` require no cluster.
 
 ```bash
 pip install -r agent/requirements.txt -r agent/requirements-dev.txt
-make lint test    # ruff (agent + application) et pytest
-make validate     # toute l'infrastructure, voir ci-dessous
+make lint test    # ruff (agent + application) and pytest
+make validate     # the whole infrastructure, see below
 ```
 
-Les tests de l'agent remplacent Kubernetes, Prometheus et Ollama par de faux
-clients. Ils figent en particulier les verdicts de `diagnosis.py` pour chaque
-combinaison `reason` / `exitCode`, l'échappement des requêtes PromQL,
-l'anti-doublon du webhook et chaque garde-fou de l'auto-guérison (un faux
-client enregistre les patchs que l'agent aurait envoyés).
+The agent tests replace Kubernetes, Prometheus and Ollama with fake clients.
+They pin in particular the `diagnosis.py` verdicts for every `reason` /
+`exitCode` combination, PromQL query escaping, webhook deduplication and every
+self-healing guardrail (a fake client records the patches the agent would have
+sent).
 
-`make validate` (`scripts/validate.sh`) n'a besoin que de Podman ou Docker :
-chaque outil tourne dans un conteneur, à une version épinglée.
+`make validate` (`scripts/validate.sh`) only needs Podman or Docker: every tool
+runs in a container, at a pinned version.
 
-| Outil | Vérifie |
+| Tool | Checks |
 |---|---|
-| shellcheck | les scripts shell |
-| hadolint | les Dockerfiles |
-| promtool | la configuration Prometheus, les règles d'alerte et leurs tests unitaires (`monitoring/prometheus/tests/`) |
-| amtool | la configuration Alertmanager |
-| kustomize + kubeconform | le rendu de `deploy/` (ce qu'appliquent kubectl et Flux) contre le schéma de l'API Kubernetes (champs inconnus, clés en double), et les objets Flux contre leur CRD |
-| terraform | le formatage et la validité des modules |
-| actionlint | les workflows GitHub Actions |
+| shellcheck | shell scripts |
+| hadolint | Dockerfiles |
+| promtool | the Prometheus configuration, alerting rules and their unit tests (`monitoring/prometheus/tests/`) |
+| amtool | the Alertmanager configuration |
+| kustomize + kubeconform | the render of `deploy/` (what kubectl and Flux apply) against the Kubernetes API schema (unknown fields, duplicate keys), and the Flux objects against their CRD |
+| terraform | module formatting and validity |
+| actionlint | GitHub Actions workflows |
 
-Les mêmes vérifications tournent dans GitHub Actions à chaque push et pull
-request : `agent-ci` (lint + tests), `infra-ci` (`make validate` + construction
-des deux images) et `images-release` (publication GHCR + commit de bump, sur
-`main` uniquement).
+The same checks run in GitHub Actions on every push and pull request:
+`agent-ci` (lint + tests), `infra-ci` (`make validate` + building both images)
+and `images-release` (GHCR publication + bump commit, on `main` only).
 
-## Structure du dépôt
+## Repository layout
 
 ```
-├── app/                  Application de démonstration (la cible des incidents)
+├── app/                  Demo application (the incident target)
 │   ├── main.py           /health, /crash, /oom, /metrics
 │   └── Dockerfile
-├── agent/                L'agent IA (étape 3)
+├── agent/                The AI agent (step 3)
 │   ├── app/
-│   │   ├── main.py       Service FastAPI : POST /webhook, GET /health
-│   │   ├── models.py     Modèles Pydantic du payload Alertmanager (v4)
-│   │   ├── collector.py  Collecte des preuves (API K8s + Prometheus)
-│   │   ├── diagnosis.py  Verdict déterministe (le code décide, le LLM explique)
-│   │   ├── remediation.py  Auto-guérison et ses garde-fous (étape 4)
-│   │   └── llm.py        Prompt de diagnostic + appel à Ollama
-│   ├── tests/            Tests unitaires pytest (sans cluster)
-│   ├── pyproject.toml    Configuration de pytest et ruff
+│   │   ├── main.py       FastAPI service: POST /webhook, GET /health
+│   │   ├── models.py     Pydantic models for the Alertmanager payload (v4)
+│   │   ├── collector.py  Evidence collection (K8s API + Prometheus)
+│   │   ├── diagnosis.py  Deterministic verdict (the code decides, the LLM explains)
+│   │   ├── remediation.py  Self-healing and its guardrails (step 4)
+│   │   └── llm.py        Diagnosis prompt + call to Ollama
+│   ├── tests/            pytest unit tests (no cluster)
+│   ├── pyproject.toml    pytest and ruff configuration
 │   ├── requirements.txt
 │   ├── requirements-dev.txt  pytest + ruff
 │   └── Dockerfile
-├── deploy/               Point d'entrée du déploiement (étape 5)
-│   ├── kustomization.yaml  Assemble manifests/ et monitoring/
-│   └── flux-sync.yaml    Ce que Flux surveille (dépôt, branche) et applique
-├── docs/screenshots/     Captures utilisées par ce README
-├── manifests/            Manifests Kubernetes
-│   ├── kustomization.yaml  Liste des manifests déployés
-│   ├── namespace.yaml    Le namespace aiops
-│   ├── demo-app.yaml     L'application de démonstration
+├── deploy/               Deployment entry point (step 5)
+│   ├── kustomization.yaml  Assembles manifests/ and monitoring/
+│   └── flux-sync.yaml    What Flux watches (repository, branch) and applies
+├── docs/screenshots/     Screenshots used by this README
+├── manifests/            Kubernetes manifests
+│   ├── kustomization.yaml  List of deployed manifests
+│   ├── namespace.yaml    The aiops namespace
+│   ├── demo-app.yaml     The demo application
 │   ├── aiops-agent.yaml  ServiceAccount + RBAC + Deployment + Service
-│   └── ollama.yaml       ConfigMap (nom du modèle) + PVC + Deployment + Service
+│   └── ollama.yaml       ConfigMap (model name) + PVC + Deployment + Service
 ├── monitoring/
-│   ├── prometheus/       Config, règles d'alerte (format natif) et leurs tests
-│   ├── alertmanager/     Config Alertmanager (route, receivers, inhibitions)
-│   ├── grafana/          Provisioning Grafana + dashboard
+│   ├── prometheus/       Config, alerting rules (native format) and their tests
+│   ├── alertmanager/     Alertmanager config (route, receivers, inhibitions)
+│   ├── grafana/          Grafana provisioning + dashboard
 │   ├── kube-state-metrics.yaml
-│   └── kustomization.yaml  Manifests + ConfigMaps générées depuis les configs
-├── scripts/              Installation, pilotage et vérification (lib.sh : réglages communs)
-├── terraform/            VPC AWS, socle réseau d'un futur EKS (jamais appliqué par défaut)
-├── .github/workflows/    CI : agent-ci (lint + tests), infra-ci (validate + images),
-│                         images-release (publication GHCR + commit de bump)
-├── CHANGELOG.md          Historique des changements notables
-├── LICENSE               Licence MIT
-├── kind-config.yaml      Configuration du cluster local
-└── Makefile              Point d'entrée unique
+│   └── kustomization.yaml  Manifests + ConfigMaps generated from the configs
+├── scripts/              Installation, operation and checks (lib.sh: shared settings)
+├── terraform/            AWS VPC, network foundation for a future EKS (never applied by default)
+├── .github/workflows/    CI: agent-ci (lint + tests), infra-ci (validate + images),
+│                         images-release (GHCR publication + bump commit)
+├── CHANGELOG.md          History of notable changes
+├── LICENSE               MIT License
+├── kind-config.yaml      Local cluster configuration
+└── Makefile              Single entry point
 ```
 
-## Étapes du projet
+## Project steps
 
-| Étape | Contenu | État |
+| Step | Content | Status |
 |---|---|---|
-| 1 | Fondation : cluster kind, app de démo, Prometheus, Grafana | ✅ |
-| 2 | Détection : règles d'alerte + webhook | ✅ |
-| 3 | Agent IA : service FastAPI, collecte de preuves, LLM local | ✅ |
-| 4 | Action : auto-guérison avec mode dry-run par défaut | ✅ |
-| 5 | GitOps : Flux synchronise le cluster depuis Git, CI GitHub Actions | ✅ |
-| 6 | CI/CD des images : build dans GitHub Actions, publication dans GHCR, déploiement du tag par Flux | ✅ |
+| 1 | Foundation: kind cluster, demo app, Prometheus, Grafana | ✅ |
+| 2 | Detection: alerting rules + webhook | ✅ |
+| 3 | AI agent: FastAPI service, evidence collection, local LLM | ✅ |
+| 4 | Action: self-healing with dry-run by default | ✅ |
+| 5 | GitOps: Flux syncs the cluster from Git, GitHub Actions CI | ✅ |
+| 6 | Image CI/CD: build in GitHub Actions, publication to GHCR, tag deployment by Flux | ✅ |
 
-## Choix techniques et justification
+## Technical choices and rationale
 
-### `kind` plutôt qu'EKS pour commencer
+### `kind` rather than EKS to begin with
 
-Un cluster EKS coûte ~15 €/mois s'il reste allumé, demande ~20 minutes de
-provisioning, et masque une grande partie des mécanismes internes derrière un
-service managé. `kind` fait tourner un nœud Kubernetes complet dans un
-conteneur : l'API est **la même** qu'en AWS, donc le code de l'agent est
-identique dans les deux environnements. Le dossier `terraform/` pose le socle
-réseau d'un futur cluster EKS (un VPC multi-AZ) pour montrer la voie de
-production ; il n'est jamais appliqué par défaut.
+An EKS cluster costs ~€15/month if left running, takes ~20 minutes to
+provision, and hides a large part of the internal mechanics behind a managed
+service. `kind` runs a complete Kubernetes node in a container: the API is
+**the same** as on AWS, so the agent code is identical in both environments.
+The `terraform/` folder lays the network foundation for a future EKS cluster
+(a multi-AZ VPC) to show the production path; it is never applied by default.
 
-### Prometheus « vanilla » plutôt que Prometheus Operator
+### "Vanilla" Prometheus rather than Prometheus Operator
 
-Le Prometheus Operator expose les règles via des CRD `PrometheusRule`, ce qui
-ajoute une dépendance et un mécanisme d'extension. Le Prometheus standard sait
-déjà lire des groupes de règles au format `groups:` dans un simple fichier
-YAML — c'est ce format qu'on utilise ici. Aucun CRD, aucune dépendance, et
-chaque règle est lisible dans Git.
+The Prometheus Operator exposes rules through `PrometheusRule` CRDs, which adds
+a dependency and an extension mechanism. Standard Prometheus already knows how
+to read rule groups in the `groups:` format from a plain YAML file — that is
+the format used here. No CRDs, no dependency, and every rule is readable in
+Git.
 
-### `kube-state-metrics` est indispensable
+### `kube-state-metrics` is essential
 
-Le kubelet expose l'activité (CPU, mémoire, trafic) mais pas l'historique
-métier des objets. `kube-state-metrics` publie l'état des objets sous forme de
-métriques : nombre de redémarrages, raison du dernier arrêt, phase du pod.
-Sans lui, on ne peut pas distinguer un `CrashLoopBackOff` d'un `OOMKilled` en
-lisant les métriques — ce qui est précisément la distinction que l'agent devra
-faire.
+The kubelet exposes activity (CPU, memory, traffic) but not the business
+history of objects. `kube-state-metrics` publishes object state as metrics:
+restart count, reason for the last termination, pod phase. Without it, you
+cannot tell a `CrashLoopBackOff` from an `OOMKilled` by reading metrics — which
+is precisely the distinction the agent has to make.
 
-### `waitress` et non `gunicorn` : un choix de scénario
+### `waitress`, not `gunicorn`: a scenario choice
 
-Contre-intuitif, et c'est le point le plus pédagogique de l'étape 1.
+Counter-intuitive, and it is the most instructive point of step 1.
 
-Dans un conteneur, le **PID 1** est le process que le kubelet surveille : quand
-il meurt, le conteneur s'arrête et Kubernetes le redémarre.
+In a container, **PID 1** is the process the kubelet watches: when it dies, the
+container stops and Kubernetes restarts it.
 
-`gunicorn` est un **superviseur** : le PID 1 est le master, et les workers sont
-des enfants. L'endpoint `/crash` appelle `os._exit(1)` pour simuler un crash
-applicatif — mais avec gunicorn, cela ne tuerait que le worker ayant servi la
-requête. Le master constaterait sa mort et en démarrerait un autre. Le conteneur
-ne mourrait jamais, le pod ne redémarrerait pas, et **l'incident serait
-totalement invisible**. C'est exactement ce qui a été observé pendant le
-développement de ce projet.
+`gunicorn` is a **supervisor**: PID 1 is the master, and the workers are
+children. The `/crash` endpoint calls `os._exit(1)` to simulate an application
+crash — but with gunicorn, that would only kill the worker that served the
+request. The master would notice its death and start another one. The container
+would never die, the pod would not restart, and **the incident would be
+completely invisible**. That is exactly what was observed during the
+development of this project.
 
-`waitress` est **mono-processus** : le process Python *est* le PID 1. Le
-`os._exit(1)` tue donc directement le PID 1, et le conteneur sort en code 1 :
+`waitress` is **single-process**: the Python process *is* PID 1. The
+`os._exit(1)` therefore kills PID 1 directly, and the container exits with
+code 1:
 
 ```
 Last State:  Terminated
@@ -501,117 +504,113 @@ Last State:  Terminated
   Exit Code: 1
 ```
 
-Un détail qui a coûté du temps : `os.kill(1, signal.SIGKILL)` **ne marche
-pas**. Le noyau Linux ignore les signaux sans handler envoyés au PID 1 d'un
-namespace, et SIGKILL ne peut pas être intercepté — le signal est
-silencieusement perdu. Seuls SIGTERM (avec handler installé) et les appels
-système d'arrêt fonctionnent.
+A detail that cost time: `os.kill(1, signal.SIGKILL)` **does not work**. The
+Linux kernel ignores signals without a handler sent to PID 1 of a namespace,
+and SIGKILL cannot be caught — the signal is silently lost. Only SIGTERM (with
+a handler installed) and shutdown syscalls work.
 
-Sur un vrai déploiement, on ferait l'inverse (plusieurs workers, pour qu'un
-`bad request` ne tue pas le serveur). Ici on veut au contraire que la panne
-soit visible au niveau du pod, puisque c'est le pod que l'agent doit
-diagnostiquer.
+In a real deployment, you would do the opposite (several workers, so that one
+`bad request` does not kill the server). Here we want the failure to be
+visible at the pod level, since the pod is what the agent must diagnose.
 
-### Le seuil de la règle d'alerte est calibré sur un vrai CrashLoopBackOff
+### The alert rule threshold is calibrated on a real CrashLoopBackOff
 
-La règle `DemoAppCrashLooping` s'appuie sur :
+The `DemoAppCrashLooping` rule relies on:
 
 ```
 increase(kube_pod_container_status_restarts_total{...}[5m]) > 3
 for: 1m
 ```
 
-Autrement dit : **plus de 3 redémarrages en 5 minutes**, et la condition doit
-rester vraie au moins 1 minute. Ce seuil n'est pas arbitraire — un seul
-redémarrage est une illusion (un pod peut redémarrer une fois après un
-déploiement, ou après une éviction de node). Ce qui caractérise un incident,
-c'est la **répétition**.
+In other words: **more than 3 restarts in 5 minutes**, and the condition must
+stay true for at least 1 minute. This threshold is not arbitrary — a single
+restart is an illusion (a pod may restart once after a deployment, or after a
+node eviction). What characterizes an incident is **repetition**.
 
-Conséquence concrète sur la démo : `make demo-crash` déclenche **5 crashes**,
-pas un seul. Et surtout, il **attend que le pod redevienne `Ready` avant
-chaque crash**. Ce détail n'est pas cosmétique : après un crash, le kubelet
-applique un back-off exponentiel (10 s, puis 20 s, puis 40 s, puis 80 s…). Pendant
-ce back-off, le conteneur n'écoute pas — une requête `/crash` échoue avec
-`connection refused` **sans que le process ait jamais été tué**. Sans cette
-attente, le compteur de redémarrages ne bouge pas et l'alerte ne se déclenche
-jamais, alors que le script affiche flegmatiquement « crash ok ».
+Concrete consequence for the demo: `make demo-crash` triggers **5 crashes**,
+not one. And above all, it **waits for the pod to become `Ready` again before
+each crash**. This detail is not cosmetic: after a crash, the kubelet applies
+an exponential back-off (10 s, then 20 s, then 40 s, then 80 s…). During that
+back-off, the container is not listening — a `/crash` request fails with
+`connection refused` **without the process ever being killed**. Without this
+wait, the restart counter does not move and the alert never fires, while the
+script calmly prints "crash ok".
 
-Le double filtre (`> 3` redémarrages **et** `for: 1m`) est ce qui distingue une
-alerte exploitable d'un faux positif : sans le `for`, une rafale brève ferait
-sonner l'agent IA pour rien.
+The double filter (`> 3` restarts **and** `for: 1m`) is what separates a usable
+alert from a false positive: without `for`, a brief burst would ring the AI
+agent for nothing.
 
-### Ollama tourne dans le cluster, pas sur la machine hôte
+### Ollama runs in the cluster, not on the host
 
-Ollama installé sur la machine hôte n'écoute que sur `127.0.0.1` — c'est son
-comportement par défaut, et il est **raisonnable** : un serveur de modèles
-n'a aucune raison d'être joignable depuis le réseau.
+Ollama installed on the host only listens on `127.0.0.1` — that is its default
+behaviour, and it is **reasonable**: a model server has no reason to be
+reachable from the network.
 
-Mais l'agent est un pod : il ne peut joindre que ce qui est joignable depuis
-le réseau du cluster. Les options étaient :
+But the agent is a pod: it can only reach what is reachable from the cluster
+network. The options were:
 
-| Option | Pour | Contre |
+| Option | Pros | Cons |
 |---|---|---|
-| **Ollama dans le cluster** (retenu) | tout est dans Git, tout tourne dans kind, zéro configuration réseau côté hôte | ~9 Go de téléchargement, ~10 Go de RAM |
-| Ollama sur l'hôte, sur `0.0.0.0` | le modèle est déjà en cache | il faut modifier le service systemd, et l'API du modèle devient joignable par le réseau local |
-| `kubectl port-forward` | rien à installer | fragile : l'agent perd sa connectivité dès que le forward tombe |
+| **Ollama in the cluster** (chosen) | everything is in Git, everything runs in kind, zero host network configuration | ~9 GB download, ~10 GB RAM |
+| Ollama on the host, on `0.0.0.0` | the model is already cached | you must modify the systemd service, and the model API becomes reachable from the local network |
+| `kubectl port-forward` | nothing to install | fragile: the agent loses connectivity as soon as the forward drops |
 
-Le modèle (~9 Go pour `qwen2.5-coder:14b`) est stocké dans un **PersistentVolumeClaim**, et téléchargé
-par un `initContainer`. Deux raisons :
+The model (~9 GB for `qwen2.5-coder:14b`) is stored in a
+**PersistentVolumeClaim**, and downloaded by an `initContainer`. Two reasons:
 
-- **le PVC** évite de re-télécharger ~9 Go à chaque recréation de pod ;
-  si le modèle y est déjà, l'initContainer ne contacte même pas le registre ;
-- **l'initContainer** garantit que le pod n'est pas `Ready` tant que le
-  modèle n'est pas là. L'agent ne doit pas recevoir de webhook alors que le
-  modèle manque.
+- **the PVC** avoids re-downloading ~9 GB on every pod recreation; if the
+  model is already there, the initContainer does not even contact the registry;
+- **the initContainer** guarantees that the pod is not `Ready` until the model
+  is there. The agent must not receive a webhook while the model is missing.
 
-Le nom du modèle n'est écrit qu'à un endroit, la ConfigMap `ollama-config` :
-l'initContainer qui le télécharge et l'agent qui l'interroge la lisent tous
-les deux. Changer de modèle, c'est changer une ligne.
+The model name is written in only one place, the `ollama-config` ConfigMap: the
+initContainer that downloads it and the agent that queries it both read it.
+Changing models means changing one line.
 
-> **Un piège rencontré pendant le développement :** `ollama pull` est un
-> **client**, pas le serveur. L'initContainer échouait avec
-> `could not connect to ollama server`. Il faut lancer `ollama serve` en
-> arrière-plan dans le même conteneur, attendre qu'il réponde, *puis* tirer
-> le modèle.
+> **A pitfall encountered during development:** `ollama pull` is a **client**,
+> not the server. The initContainer failed with
+> `could not connect to ollama server`. You must start `ollama serve` in the
+> background in the same container, wait for it to answer, *then* pull the
+> model.
 
-### La sonde de vivacité ne doit dépendre de rien d'externe
+### The liveness probe must not depend on anything external
 
-Le premier déploiement de l'agent redémarrait **toutes les 30 secondes**.
-La cause : la sonde de vivacité (`livenessProbe`) testait `/health`, qui
-vérifie les dépendances — dont Ollama. Ollama n'était pas encore prêt, donc
-la sonde échouait, donc Kubernetes redémarrait le pod. Et le redémarrage
-n'aurait rien réparé : Ollama était justement la chose qui manquait.
+The agent's first deployment restarted **every 30 seconds**. The cause: the
+liveness probe (`livenessProbe`) tested `/health`, which checks dependencies —
+including Ollama. Ollama was not ready yet, so the probe failed, so Kubernetes
+restarted the pod. And the restart would not have fixed anything: Ollama was
+precisely the thing that was missing.
 
-La correction est la séparation des deux sondes :
+The fix is to separate the two probes:
 
-| Sonde | Teste | Effet si elle échoue |
+| Probe | Tests | Effect if it fails |
 |---|---|---|
-| `/live` (vivacité) | le processus Python répond | le pod est redémarré |
-| `/health` (disponibilité) | Ollama, Prometheus et l'API K8s répondent | le pod sort du Service, mais n'est pas redémarré |
+| `/live` (liveness) | the Python process responds | the pod is restarted |
+| `/health` (readiness) | Ollama, Prometheus and the K8s API respond | the pod leaves the Service, but is not restarted |
 
-**La règle à retenir : la vivacité dépend de ce que je contrôle, la
-disponibilité dépend de ce que je consomme.** Redémarrer un composant ne
-répare que les pannes qui lui sont propres.
+**The rule to remember: liveness depends on what I control, readiness depends
+on what I consume.** Restarting a component only fixes the failures that are
+its own.
 
-### Le RBAC de l'agent est limité au namespace
+### The agent's RBAC is limited to the namespace
 
-Le ServiceAccount de l'agent a un `Role` (pas un `ClusterRole`) : ses droits
-s'arrêtent au namespace `aiops`. Un agent de diagnostic n'a aucune raison de
-lire le reste du cluster — et encore moins les Secrets.
+The agent's ServiceAccount has a `Role` (not a `ClusterRole`): its rights stop
+at the `aiops` namespace. A diagnostic agent has no reason to read the rest of
+the cluster — let alone Secrets.
 
-Le détail qui fait tout : `pods/log` est une **sous-ressource**. Elle ne
-fait pas partie de l'objet `Pod` et doit être demandée explicitement :
+The detail that makes all the difference: `pods/log` is a **subresource**. It
+is not part of the `Pod` object and must be requested explicitly:
 
 ```yaml
 resources: ["pods", "events", "pods/log"]
 ```
 
-Un RBAC qui oublie `pods/log` donne une application qui démarre sans la
-moindre erreur et qui n'arrive pas à lire un seul log — un diagnostic
-aveugle, sans message d'erreur. C'est le piège classique du RBAC Kubernetes.
+RBAC that forgets `pods/log` gives an application that starts without any
+error and cannot read a single log — a blind diagnosis, with no error message.
+It is the classic Kubernetes RBAC trap.
 
-Depuis l'étape 4, l'agent a **un seul** droit d'écriture, celui dont
-l'auto-guérison a besoin :
+Since step 4, the agent has **a single** write permission, the one
+self-healing needs:
 
 ```yaml
 - apiGroups: ["apps"]
@@ -620,93 +619,85 @@ l'auto-guérison a besoin :
   verbs: ["get", "patch"]
 ```
 
-`patch` et pas `update` (qui réécrit l'objet entier), et seulement sur
-`demo-app` : l'agent ne peut modifier ni Ollama, ni Prometheus, ni son propre
-Deployment.
+`patch` and not `update` (which rewrites the whole object), and only on
+`demo-app`: the agent cannot modify Ollama, Prometheus or its own Deployment.
 
-### Le code décide, le LLM explique
+### The code decides, the LLM explains
 
-C'est la leçon la plus importante de l'étape 3, et elle vient d'un échec.
+This is the most important lesson of step 3, and it comes from a failure.
 
-**Ce qu'il s'est passé.** L'agent a diagnostiqué un `OOMKilled` sur un
-crash applicatif qui sortait avec le code 1. Les preuves envoyées au
-modèle étaient pourtant *correctes* : `reason: Error`, `exitCode: 1`. Le
-modèle n'a pas lu ces champs — il a recomposé une histoire plausible à
-partir d'autres éléments du prompt : la **limite de mémoire** (128 Mi,
-une constante de configuration) et la consigne « 137 = OOMKill ». Résultat :
-un diagnostic confiant, fluide, et faux.
+**What happened.** The agent diagnosed an `OOMKilled` on an application crash
+that exited with code 1. The evidence sent to the model was nevertheless
+*correct*: `reason: Error`, `exitCode: 1`. The model did not read those fields
+— it composed a plausible story from other elements of the prompt: the
+**memory limit** (128 Mi, a configuration constant) and the instruction
+"137 = OOMKill". Result: a confident, fluent and wrong diagnosis.
 
-Le modèle n'a pas de problème de *connaissance* ici. Il a un problème de
-**raisonnement** : on lui demandait de faire un travail qu'un `if` fait
-exactement.
+The model does not have a *knowledge* problem here. It has a **reasoning**
+problem: it was asked to do a job that an `if` does exactly.
 
-**La correction.** Un module déterministe (`agent/app/diagnosis.py`) tranche
-la cause à partir des champs structurés, dans un ordre de confiance
-décroissant :
+**The fix.** A deterministic module (`agent/app/diagnosis.py`) settles the
+cause from structured fields, in decreasing order of confidence:
 
-| Preuve | Verdict |
+| Evidence | Verdict |
 |---|---|
-| `reason: OOMKilled` | `OOMKilled` — le kernel a tué pour dépassement mémoire |
-| `exitCode: 137` (128+9) | `SIGKILL` — signature mémoire, mais confirmation attendue |
-| `reason: Error` ou `exitCode: 1` | `ApplicationError` — le process a quitté en erreur |
-| `exitCode: 143` (128+15) | `GracefulStop` — arrêt demandé, pas une panne |
-| `state.reason: CrashLoopBackOff` | `CrashLoopBackOff` — le comportement courant |
+| `reason: OOMKilled` | `OOMKilled` — the kernel killed for memory overrun |
+| `exitCode: 137` (128+9) | `SIGKILL` — memory signature, but confirmation expected |
+| `reason: Error` or `exitCode: 1` | `ApplicationError` — the process exited with an error |
+| `exitCode: 143` (128+15) | `GracefulStop` — requested shutdown, not a failure |
+| `state.reason: CrashLoopBackOff` | `CrashLoopBackOff` — the current behaviour |
 
-Le verdict et sa preuve sont ensuite joints **au début** du prompt, avec une
-contrainte explicite de ne pas le contredire et de ne jamais déduire une
-cause d'une limite de ressources. Le LLM est cantonné à ce qu'il fait
-bien : rédiger en français, relier la cause à la preuve, proposer une
-action.
+The verdict and its evidence are then attached **at the beginning** of the
+prompt, with an explicit constraint not to contradict it and never to infer a
+cause from a resource limit. The LLM is confined to what it does well: write
+in French, connect the cause to the evidence, propose an action.
 
-**Le principe :** *faites décider par du code ce qui peut être décidé par
-du code, et ne laissez au modèle que ce qui relève du langage.* C'est ce
-qui rend le système fiable — la partie qui peut halluciner est cantonnée à
-la partie dont l'erreur n'a pas de conséquence opérationnelle.
+**The principle:** *let code decide what code can decide, and leave the model
+only what belongs to language.* This is what makes the system reliable — the
+part that can hallucinate is confined to the part whose error has no
+operational consequence.
 
-### L'auto-guérison : le code agit, le LLM raconte
+### Self-healing: the code acts, the LLM narrates
 
-L'étape 4 pousse le principe précédent jusqu'à l'action. Quand le verdict
-déterministe est `OOMKilled` avec une confiance `high` (Kubernetes a écrit
-lui-même `reason: OOMKilled`), l'agent relève la limite de mémoire du
-conteneur dans le Deployment qui a créé le pod : 128Mi → 192Mi. Le
-LLM n'est consulté qu'**après**, pour expliquer l'action déjà décidée.
-Un `exitCode: 137` seul (confiance `medium`) ne déclenche rien : on ne
-relève pas une limite pour un incident qui n'est peut-être pas un manque
-de mémoire.
+Step 4 pushes the previous principle all the way to action. When the
+deterministic verdict is `OOMKilled` with `high` confidence (Kubernetes itself
+wrote `reason: OOMKilled`), the agent raises the container's memory limit in
+the Deployment that created the pod: 128Mi → 192Mi. The LLM is only consulted
+**afterwards**, to explain the action already decided. An `exitCode: 137`
+alone (`medium` confidence) triggers nothing: you do not raise a limit for an
+incident that may not be a memory shortage.
 
-Le chemin complet : `GET /oom` → OOMKill → alerte `DemoAppOOMKilled` (un
-seul OOMKill suffit) → webhook → verdict → patch → nouveau pod à 192Mi →
-la même requête `/oom` répond 200.
+The full path: `GET /oom` → OOMKill → `DemoAppOOMKilled` alert (a single
+OOMKill is enough) → webhook → verdict → patch → new pod at 192Mi → the same
+`/oom` request answers 200.
 
-| Garde-fou | Réglage | Pourquoi |
+| Guardrail | Setting | Why |
 |---|---|---|
-| Désactivée par défaut | `AUTOHEAL_ENABLED` (absent = `false`) | agir sur le cluster doit être demandé explicitement |
-| Dry-run par défaut | `AUTOHEAL_DRY_RUN` (absent = `true`) | le patch part avec `dryRun=All` : le serveur d'API le valide (RBAC, schéma, admission) sans rien enregistrer |
-| Plafond | `AUTOHEAL_MEMORY_MAX` (`512Mi` ici) | relever une limite ne soigne pas une fuite mémoire : la hausse s'arrête |
-| Une action par Deployment et par fenêtre | `AUTOHEAL_COOLDOWN_S` (`3600`) | un second OOMKill juste après la correction signale une fuite, pas une limite trop basse |
-| Le LLM ne décide rien | — | `remediation.py` ne lit que le verdict et l'état du cluster |
-| Tout est tracé | clé `remediation` d'`ANALYSIS_RESULT` | chaque décision est journalisée, y compris « ne rien faire » et pourquoi |
+| Disabled by default | `AUTOHEAL_ENABLED` (absent = `false`) | acting on the cluster must be requested explicitly |
+| Dry-run by default | `AUTOHEAL_DRY_RUN` (absent = `true`) | the patch is sent with `dryRun=All`: the API server validates it (RBAC, schema, admission) without recording anything |
+| Ceiling | `AUTOHEAL_MEMORY_MAX` (`512Mi` here) | raising a limit does not cure a memory leak: the increase stops |
+| One action per Deployment per window | `AUTOHEAL_COOLDOWN_S` (`3600`) | a second OOMKill right after the fix indicates a leak, not a limit that is too low |
+| The LLM decides nothing | — | `remediation.py` only reads the verdict and the cluster state |
+| Everything is traced | the `remediation` key of `ANALYSIS_RESULT` | every decision is logged, including "do nothing" and why |
 
-Une valeur mal tapée reste du côté sûr : `AUTOHEAL_ENABLED=oui` n'active
-rien, `AUTOHEAL_DRY_RUN=flase` laisse le dry-run. Un facteur `<= 1` ou un
-plafond illisible fait échouer le démarrage de l'agent, pas le premier
-incident.
+A mistyped value stays on the safe side: `AUTOHEAL_ENABLED=oui` enables
+nothing, `AUTOHEAL_DRY_RUN=flase` keeps dry-run. A factor `<= 1` or an
+unreadable ceiling makes the agent fail at startup, not on the first incident.
 
-Trois détails d'implémentation font la différence :
+Three implementation details make the difference:
 
-- **Un patch « strategic merge ».** Le serveur fusionne la liste
-  `containers` par nom de conteneur. Un merge patch JSON classique
-  *remplacerait* la liste : le Deployment perdrait son image et ses sondes.
-- **Un verrou optimiste.** Le patch porte le `resourceVersion` lu juste
-  avant : si le Deployment a changé entre-temps (déploiement en cours, autre
-  analyse), le serveur répond 409 au lieu d'écraser la modification.
-- **Le délai est écrit sur le Deployment.** Les annotations
-  `aiops-agent/autoheal-at` et `aiops-agent/autoheal-memory` disent quand
-  et quoi : elles survivent au redémarrage de l'agent et se lisent avec
-  `kubectl describe`.
+- **A "strategic merge" patch.** The server merges the `containers` list by
+  container name. A classic JSON merge patch would *replace* the list: the
+  Deployment would lose its image and its probes.
+- **An optimistic lock.** The patch carries the `resourceVersion` read just
+  before: if the Deployment changed in the meantime (deployment in progress,
+  another analysis), the server answers 409 instead of overwriting the change.
+- **The delay is written on the Deployment.** The `aiops-agent/autoheal-at`
+  and `aiops-agent/autoheal-memory` annotations say when and what: they
+  survive the agent restart and can be read with `kubectl describe`.
 
-Le manifest active l'action **en dry-run** : l'agent journalise ce qu'il
-aurait fait. Passer en mode réel est une décision humaine :
+The manifest enables the action **in dry-run**: the agent logs what it would
+have done. Switching to real mode is a human decision:
 
 ```bash
 kubectl -n aiops set env deploy/aiops-agent AUTOHEAL_DRY_RUN=false
@@ -715,266 +706,263 @@ kubectl -n aiops logs deploy/aiops-agent | grep ANALYSIS_RESULT | tail -1
 kubectl -n aiops get deploy demo-app -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}'
 ```
 
-**Limite à connaître : la correction est un pansement.** Le prochain
-`kubectl apply -f manifests/` (ou une synchronisation GitOps) remet 128Mi,
-la valeur du dépôt. L'annotation `aiops-agent/autoheal-memory` est là pour
-qu'un humain reporte la nouvelle valeur dans le dépôt, ou corrige la
-consommation de l'application.
+**Limitation to know: the fix is a band-aid.** The next
+`kubectl apply -f manifests/` (or a GitOps sync) puts 128Mi back, the value
+from the repository. The `aiops-agent/autoheal-memory` annotation exists so
+that a human can report the new value into the repository, or fix the
+application's consumption.
 
-**Si rien ne se passe sur kind.** Le pod tué affiche `reason: Error`
-(code 137) au lieu de `OOMKilled` : containerd n'a pas pu surveiller les
-OOMKill, faute d'instances inotify (voir les prérequis). Son journal le dit :
+**If nothing happens on kind.** The killed pod shows `reason: Error`
+(code 137) instead of `OOMKilled`: containerd could not watch OOMKills, for
+lack of inotify instances (see prerequisites). Its journal says so:
 `podman exec k8s-aiops-control-plane journalctl -u containerd | grep "oom events"`.
-Le verdict n'est alors qu'un SIGKILL de confiance moyenne et l'agent, à
-raison, ne touche à rien. Après avoir relevé la limite, recréer le pod
-(`kubectl -n aiops rollout restart deploy/demo-app`) : la surveillance
-s'installe au démarrage du conteneur.
+The verdict is then only a medium-confidence SIGKILL and the agent, rightly,
+touches nothing. After raising the limit, recreate the pod
+(`kubectl -n aiops rollout restart deploy/demo-app`): the watch is installed
+when the container starts.
 
-### L'alerte peut ne pas porter de namespace
+### The alert may carry no namespace
 
-La règle `up{job="demo-app"} == 0` produisait une alerte **sans label
-`namespace`** : Prometheus scrape l'application par le nom DNS de son
-Service (une cible statique), et rien ne rattache cette cible à un namespace.
-La première implémentation devinait `"default"`, ce qui analysait l'incident
-au mauvais endroit — et se heurtait au RBAC (volontairement limité à `aiops`),
-qui rejetait la lecture des événements avec un 403.
+The `up{job="demo-app"} == 0` rule produced an alert **without a `namespace`
+label**: Prometheus scrapes the application by its Service DNS name (a static
+target), and nothing ties that target to a namespace. The first implementation
+guessed `"default"`, which analyzed the incident in the wrong place — and hit
+the RBAC (deliberately limited to `aiops`), which rejected event reads with a
+403.
 
-Deux correctifs, à deux niveaux :
+Two fixes, at two levels:
 
-- la cible de scrape porte désormais `namespace: aiops`. L'alerte en hérite,
-  et le routage comme l'inhibition d'Alertmanager peuvent s'appuyer dessus ;
-- l'agent ne devine plus : si une alerte arrive sans namespace, il prend
-  **le namespace qu'il surveille**.
+- the scrape target now carries `namespace: aiops`. The alert inherits it, and
+  both Alertmanager routing and inhibition can rely on it;
+- the agent no longer guesses: if an alert arrives without a namespace, it
+  takes **the namespace it watches**.
 
-Le 403 a finalement révélé une bonne propriété du RBAC — les droits sont bien
-cloisonnés.
+The 403 finally revealed a good property of the RBAC — the rights are properly
+fenced off.
 
-### L'agent répond 200 avant d'analyser
+### The agent answers 200 before analyzing
 
-Alertmanager a un timeout de 10 s sur ses notifications. Un modèle 14B sur
-CPU peut mettre plusieurs minutes pour une inférence (l'agent l'attend jusqu'à
-300 s, `LLM_TIMEOUT`). Si le handler attendait la réponse du LLM, Alertmanager
-couperait la connexion, considérerait la livraison comme échouée, et
-**réessaierait** — relançant l'analyse en boucle.
+Alertmanager has a 10 s timeout on its notifications. A 14B model on CPU can
+take several minutes for one inference (the agent waits up to 300 s,
+`LLM_TIMEOUT`). If the handler waited for the LLM response, Alertmanager would
+cut the connection, consider the delivery failed, and **retry** — restarting
+the analysis in a loop.
 
-La réponse est donc immédiate, et le traitement part dans une
-`BackgroundTask` FastAPI (exécutée après l'envoi de la réponse HTTP).
+The response is therefore immediate, and the processing goes into a FastAPI
+`BackgroundTask` (executed after the HTTP response is sent).
 
-Reste un deuxième piège : Alertmanager renvoie **tout le groupe** d'alertes à
-chaque changement (`group_interval: 1m`), puis toutes les 4 h tant qu'il est
-actif (`repeat_interval`). Sans précaution, chaque renvoi relancerait une
-inférence pour des alertes déjà analysées. L'agent retient donc chaque alerte
-traitée — son empreinte et son heure de début — pendant `DEDUP_WINDOW_S`
-(10 minutes) ; un renvoi dans cette fenêtre est compté dans `duplicates` au
-lieu d'être réanalysé. L'heure de début distingue un vrai nouvel incident :
-une alerte résolue qui se redéclenche est analysée à nouveau.
+A second trap remains: Alertmanager resends **the whole group** of alerts on
+every change (`group_interval: 1m`), then every 4 h as long as it is active
+(`repeat_interval`). Without care, every resend would restart an inference for
+alerts already analyzed. The agent therefore remembers each processed alert —
+its fingerprint and its start time — for `DEDUP_WINDOW_S` (10 minutes); a
+resend within that window is counted in `duplicates` instead of being
+re-analyzed. The start time distinguishes a genuinely new incident: a resolved
+alert that fires again is analyzed again.
 
-> **Limite connue, assumée :** la tâche de fond vit dans le processus du
-> pod. Si le pod est redémarré pendant l'analyse, le travail est perdu. En
-> production, il faudrait une file de travail (Redis, RabbitMQ) ou un `Job`
-> Kubernetes par analyse. C'est le compromis assumé d'une démonstration
-> mono-utilisateur.
+> **Known, accepted limitation:** the background task lives in the pod's
+> process. If the pod is restarted during the analysis, the work is lost. In
+> production, you would need a work queue (Redis, RabbitMQ) or a Kubernetes
+> `Job` per analysis. This is the accepted trade-off of a single-user
+> demonstration.
 
-### Alertmanager est indispensable
+### Alertmanager is essential
 
-Prometheus ne sait pas appeler un webhook : il n'envoie ses alertes qu'à
-Alertmanager (section `alerting.alertmanagers`). Le chemin standard est donc
-**Prometheus → Alertmanager → agent IA**.
+Prometheus cannot call a webhook: it only sends its alerts to Alertmanager
+(the `alerting.alertmanagers` section). The standard path is therefore
+**Prometheus → Alertmanager → AI agent**.
 
-C'est un progrès, pas une contrainte : Alertmanager apporte le *grouping*
-(plusieurs alertes similaires → une notification), l'*inhibition* (une alerte
-grave masque les alertes du même pod), les *silences* et le routage par
-sévérité. Sans lui, une panne réseau déclencherait une rafale d'appels HTTP
-que l'agent devrait analyser un par un.
+This is progress, not a constraint: Alertmanager brings *grouping* (several
+similar alerts → one notification), *inhibition* (a severe alert masks alerts
+from the same pod), *silences* and severity-based routing. Without it, a
+network outage would trigger a burst of HTTP calls that the agent would have to
+analyze one by one.
 
-Le tout reste du YAML versionné, sans CRD et sans Prometheus Operator : la
-décision « Prometheus vanilla » tient.
+Everything remains versioned YAML, without CRDs and without the Prometheus
+Operator: the "vanilla Prometheus" decision holds.
 
-### Le repli local charge l'image par une archive
+### The local fallback loads the image from an archive
 
-En temps normal, le kubelet tire les images de GHCR. `make build` sert au
-développement hors ligne : il construit le tag écrit dans le manifest et le
-charge dans le nœud. Ce chargement passe par une archive, parce que `kind`
-supporte Podman pour `kind create cluster`, mais `kind load docker-image`
-appelle `docker save` et `docker image inspect` en dur. Le message d'erreur est
-trompeur — `image: "X" not present locally` — alors que l'image est bien
-présente : `kind` n'interroge jamais Podman.
+Normally, the kubelet pulls images from GHCR. `make build` is for offline
+development: it builds the tag written in the manifest and loads it into the
+node. This load goes through an archive, because `kind` supports Podman for
+`kind create cluster`, but `kind load docker-image` calls `docker save` and
+`docker image inspect` in hard-coded form. The error message is misleading —
+`image: "X" not present locally` — while the image is indeed present: `kind`
+never queries Podman.
 
-Les scripts utilisent donc `kind load image-archive` : `podman save` (ou
-`docker save`) écrit l'image dans une archive, que `kind` importe dans le
-containerd du nœud. Les deux runtimes suivent le même chemin, sans faux
-exécutable `docker` à installer.
+The scripts therefore use `kind load image-archive`: `podman save` (or
+`docker save`) writes the image into an archive, which `kind` imports into the
+node's containerd. Both runtimes follow the same path, with no fake `docker`
+executable to install.
 
-Deux détails qui comptent :
+Two details that matter:
 
-- **les noms et tags d'images ne sont écrits que dans les manifests.** Les
-  scripts les y lisent (`scripts/lib.sh`) et c'est ce que réécrit le commit de
-  bump : une seule source, lue par `make build` comme par Flux ;
-- **une image déjà présente dans le nœud n'est pas rechargée** (l'archive
-  d'Ollama pèse plusieurs Go). Seules nos deux images, reconstruites, sont
-  rechargées à chaque `make build`.
+- **image names and tags are written only in the manifests.** The scripts read
+  them there (`scripts/lib.sh`) and that is what the bump commit rewrites: a
+  single source, read by `make build` as well as by Flux;
+- **an image already present in the node is not reloaded** (the Ollama archive
+  weighs several GB). Only our two images, rebuilt, are reloaded on each
+  `make build`.
 
-> **Attention au tag.** Le tag `sha-<commit>` est immuable dans le registre.
-> `make build` reconstruit ce même tag avec votre copie de travail : si elle
-> contient des modifications non commitées, le nœud exécutera du code que le
-> commit ne contient pas. Pour un essai local, c'est voulu ; pour un tag qui
-> doit rester une preuve, reconstruisez depuis un arbre propre.
+> **Mind the tag.** The `sha-<commit>` tag is immutable in the registry.
+> `make build` rebuilds that same tag with your working copy: if it contains
+> uncommitted changes, the node will run code that the commit does not contain.
+> For a local test, that is intended; for a tag that must remain evidence,
+> rebuild from a clean tree.
 
-### Les conteneurs tournent sans privilèges
+### Containers run unprivileged
 
-Les pods suivent le profil *restricted* des Pod Security Standards de
-Kubernetes, et ajoutent un système de fichiers en lecture seule quand le
-logiciel le permet :
+The pods follow the *restricted* profile of the Kubernetes Pod Security
+Standards, and add a read-only filesystem when the software allows it:
 
-| Réglage | Ce qu'il empêche |
+| Setting | What it prevents |
 |---|---|
-| `runAsNonRoot` + un `runAsUser` non nul | l'exécution en root : le kubelet refuse de lancer un conteneur sous l'UID 0 |
-| `readOnlyRootFilesystem` | la modification du code ou des binaires pendant que le conteneur tourne |
-| `capabilities.drop: [ALL]`, `allowPrivilegeEscalation: false` | l'usage des capacités Linux, et leur récupération via un binaire setuid |
-| `seccompProfile: RuntimeDefault` | les appels système rares et dangereux, filtrés par le runtime |
+| `runAsNonRoot` + a non-zero `runAsUser` | running as root: the kubelet refuses to start a container under UID 0 |
+| `readOnlyRootFilesystem` | modification of code or binaries while the container runs |
+| `capabilities.drop: [ALL]`, `allowPrivilegeEscalation: false` | use of Linux capabilities, and regaining them via a setuid binary |
+| `seccompProfile: RuntimeDefault` | rare and dangerous syscalls, filtered by the runtime |
 
-Chaque image garde son propre UID : 1000 pour nos deux images (le `USER` des
-Dockerfiles), 65534 (`nobody`) pour Prometheus, Alertmanager et
-kube-state-metrics, 472 pour Grafana.
+Each image keeps its own UID: 1000 for our two images (the Dockerfiles'
+`USER`), 65534 (`nobody`) for Prometheus, Alertmanager and kube-state-metrics,
+472 for Grafana.
 
-Avec un système de fichiers en lecture seule, les répertoires où le logiciel
-écrit sont des volumes `emptyDir`. Pour nos deux images, `/tmp` est sur
-disque, pas en mémoire (`medium: Memory`) : un tmpfs compte dans la limite
-mémoire du conteneur, et fausserait le scénario `/oom` de l'application de
-démonstration, limitée à 128 Mi.
+With a read-only filesystem, the directories the software writes to are
+`emptyDir` volumes. For our two images, `/tmp` is on disk, not in memory
+(`medium: Memory`): a tmpfs counts toward the container's memory limit, and
+would skew the `/oom` scenario of the demo application, limited to 128 Mi.
 
-Deux exceptions, assumées :
+Two accepted exceptions:
 
-- **Grafana** garde un système de fichiers inscriptible : il écrit ses logs
-  et ses plugins dans l'image elle-même ;
-- **Ollama** reste root, car les modèles déjà présents dans son volume lui
-  appartiennent, et monte `/dev/dri` de l'hôte pour le GPU. Il garde seccomp,
-  aucune capacité Linux et aucune élévation de privilèges.
+- **Grafana** keeps a writable filesystem: it writes its logs and plugins into
+  the image itself;
+- **Ollama** stays root, because the models already present in its volume
+  belong to it, and it mounts the host's `/dev/dri` for the GPU. It keeps
+  seccomp, no Linux capabilities and no privilege escalation.
 
-### Flux plutôt qu'Argo CD
+### Flux rather than Argo CD
 
-La feuille de route prévoyait Argo CD. Les deux outils font la même chose
-(un contrôleur dans le cluster qui applique Git) ; la différence est le
-poids, et ce cluster partage la machine avec un modèle de 14 milliards de
-paramètres.
+The roadmap planned for Argo CD. Both tools do the same thing (a controller in
+the cluster that applies Git); the difference is weight, and this cluster
+shares the machine with a 14-billion-parameter model.
 
-| | Flux (retenu) | Argo CD |
+| | Flux (chosen) | Argo CD |
 |---|---|---|
-| Pods installés | 2 (source-controller, kustomize-controller) | 7 dans l'installation standard : API + UI, repo-server, contrôleur d'applications, Redis, Dex, ApplicationSet, notifications |
-| Mémoire | 64 Mi demandés par contrôleur | quelques centaines de Mo en pratique |
-| Interface | CLI et `kubectl` | interface web |
+| Pods installed | 2 (source-controller, kustomize-controller) | 7 in the standard installation: API + UI, repo-server, application controller, Redis, Dex, ApplicationSet, notifications |
+| Memory | 64 Mi requested per controller | a few hundred MB in practice |
+| Interface | CLI and `kubectl` | web interface |
 
-Flux est modulaire : `flux install --components=...` n'installe que les deux
-contrôleurs utiles ici, sans les contrôleurs Helm, de notifications et
-d'images. Sa CLI tourne dans un conteneur épinglé (`ghcr.io/fluxcd/flux-cli`),
-comme les outils de `make validate` : rien à installer sur l'hôte. L'interface
-web d'Argo CD est son vrai avantage — pour une démonstration en ligne de
-commande, elle ne justifie pas son coût.
+Flux is modular: `flux install --components=...` installs only the two
+controllers useful here, without the Helm, notification and image controllers.
+Its CLI runs in a pinned container (`ghcr.io/fluxcd/flux-cli`), like the
+`make validate` tools: nothing to install on the host. Argo CD's web interface
+is its real advantage — for a command-line demonstration, it does not justify
+its cost.
 
-### Les ConfigMaps de configuration sont générées par kustomize
+### Configuration ConfigMaps are generated by kustomize
 
-La configuration de Prometheus, ses règles d'alerte, celle d'Alertmanager et
-les dashboards Grafana restent des fichiers lisibles et commentés
-(`monitoring/`), vérifiés tels quels par promtool et amtool. Avant l'étape 5,
-`cluster-up.sh` les emballait dans des ConfigMaps avec
-`kubectl create configmap` : une étape impérative qu'un outil GitOps ne sait
-pas rejouer. Le `configMapGenerator` de `monitoring/kustomization.yaml` fait
-la même chose de façon déclarative, au moment du rendu.
+Prometheus configuration, its alerting rules, Alertmanager's and the Grafana
+dashboards remain readable and commented files (`monitoring/`), checked as such
+by promtool and amtool. Before step 5, `cluster-up.sh` packed them into
+ConfigMaps with `kubectl create configmap`: an imperative step that a GitOps
+tool cannot replay. The `configMapGenerator` in `monitoring/kustomization.yaml`
+does the same thing declaratively, at render time.
 
-Bonus : kustomize ajoute au nom de chaque ConfigMap une empreinte de son
-contenu (`prometheus-config-9c4d68gm99`) et réécrit les Deployments qui la
-montent. Modifier une règle d'alerte change le nom de la ConfigMap, donc le
-Deployment, donc Kubernetes recrée le pod avec la nouvelle configuration.
-Avec un nom fixe, le pod garderait l'ancienne configuration jusqu'à son
-prochain redémarrage. L'ancienne ConfigMap, qui n'est plus dans le rendu,
-est supprimée par Flux (`prune`).
+Bonus: kustomize adds a hash of its content to each ConfigMap's name
+(`prometheus-config-9c4d68gm99`) and rewrites the Deployments that mount it.
+Changing an alerting rule changes the ConfigMap name, hence the Deployment,
+hence Kubernetes recreates the pod with the new configuration. With a fixed
+name, the pod would keep the old configuration until its next restart. The old
+ConfigMap, no longer in the render, is deleted by Flux (`prune`).
 
-### Les images viennent de GHCR
+### Images come from GHCR
 
-À l'étape 5, les images n'existaient que sur la machine : `make build` les
-chargeait dans le nœud, et `imagePullPolicy: Never` empêchait le kubelet de
-chercher ailleurs. L'étape 6 renverse la situation : les manifests portent un
-nom de registre (`ghcr.io/abi0066/…`) et `imagePullPolicy: IfNotPresent`
-laisse le kubelet tirer l'image publiée par la CI.
+In step 5, the images only existed on the machine: `make build` loaded them
+into the node, and `imagePullPolicy: Never` prevented the kubelet from looking
+elsewhere. Step 6 reverses the situation: the manifests carry a registry name
+(`ghcr.io/abi0066/…`) and `imagePullPolicy: IfNotPresent` lets the kubelet pull
+the image published by the CI.
 
-Le repli local reste possible : `make build` lit le tag dans le manifest,
-construit la même référence et la charge dans kind. Le nœud la trouve sur
-place et ne tire rien. C'est ce qui permet de travailler hors ligne.
+The local fallback remains possible: `make build` reads the tag in the
+manifest, builds the same reference and loads it into kind. The node finds it
+locally and pulls nothing. This is what allows offline work.
 
-### Un commit de bump plutôt que Flux Image Automation
+### A bump commit rather than Flux Image Automation
 
-Deux façons de mettre à jour l'image d'un Deployment depuis Git :
+Two ways to update a Deployment's image from Git:
 
-| | Commit de bump (retenu) | Flux Image Automation |
+| | Bump commit (chosen) | Flux Image Automation |
 |---|---|---|
-| Qui écrit dans Git | GitHub Actions | un contrôleur Flux |
-| Contrôleurs Flux | 2 (inchangé) | 4 |
-| Jeton d'écriture dans le cluster | aucun | oui (clé de déploiement) |
-| Traçabilité | commit du bot, `git revert` | commit du bot, même principe |
-| Latence | un run de CI | un scan du registre |
+| Who writes to Git | GitHub Actions | a Flux controller |
+| Flux controllers | 2 (unchanged) | 4 |
+| Write token in the cluster | none | yes (deploy key) |
+| Traceability | bot commit, `git revert` | bot commit, same principle |
+| Latency | one CI run | one registry scan |
 
-Le commit de bump ajoute une étape visible : la CI réécrit `manifests/*.yaml`
-puis pousse. C'est moins « magique », mais le cluster n'a aucun droit
-d'écriture sur le dépôt, et l'image déployée reste reliée à un commit.
+The bump commit adds a visible step: the CI rewrites `manifests/*.yaml` then
+pushes. It is less "magical", but the cluster has no write access to the
+repository, and the deployed image remains tied to a commit.
 
-## Dépannage
+## Troubleshooting
 
-Vérifier une installation en cinq commandes :
+Check an installation in five commands:
 
 ```bash
-make status          # nœud et pods Ready
+make status          # node and pods Ready
 curl -s http://localhost:30090/health
-make agent-health    # /health de l'agent et ses dépendances (Ollama, Prometheus)
-make last-analysis   # dernier diagnostic de l'agent, formaté
-make gitops-status   # commit appliqué par Flux
+make agent-health    # the agent's /health and its dependencies (Ollama, Prometheus)
+make last-analysis   # the agent's latest diagnosis, formatted
+make gitops-status   # commit applied by Flux
 ```
 
-| Symptôme | Cause probable | Action |
+| Symptom | Likely cause | Action |
 |---|---|---|
-| `kubectl` : `connection refused` sur 8443 | le conteneur kind est arrêté (redémarrage de la machine) | `podman start k8s-aiops-control-plane`, puis attendre `Ready` |
-| Pod en `ErrImagePull` / `ImagePullBackOff` | package GHCR privé, tag absent, ou pas de réseau | `podman pull <image>` **sans** être connecté ; rendre le package public ; `kubectl describe pod` |
-| Pod en `ErrImageNeverPull` | manifest d'avant l'étape 6 (`imagePullPolicy: Never`) | `git pull`, puis `make gitops-sync` |
-| Pod tué mais `reason: Error` au lieu de `OOMKilled` | containerd n'a pas pu surveiller les OOMKill (inotify) | relever `fs.inotify.max_user_instances`, puis `rollout restart` |
-| `DemoAppCrashLooping` ne se déclenche pas | moins de 4 redémarrages en 5 min, ou `for: 1m` non écoulé | lire la colonne `RESTARTS`, attendre, relancer `make demo-crash` |
-| Webhook reçu mais pas de nouvel `ANALYSIS_RESULT` | alerte déjà `firing` (Alertmanager ne la renvoie qu'après `repeat_interval`, 4 h) ou anti-doublon | recréer le pod pour repartir d'un état propre, ou attendre la fin de la fenêtre |
-| L'agent répond mais `/health` renvoie 503 | Ollama ou Prometheus injoignable | `make agent-health`, puis les logs du pod concerné |
-| Flux ne voit pas un commit | intervalle de 1 min, ou erreur de lecture du dépôt | `make gitops-status`, puis `kubectl -n flux-system describe gitrepository k8s-aiops-agent` |
-| Une modification manuelle disparaît | correction de dérive de Flux (5 min) | comportement attendu : passer par Git |
-| `localhost:30090` déjà utilisé | un autre processus écoute le port | `ss -ltnp` |
+| `kubectl`: `connection refused` on 8443 | the kind container is stopped (machine reboot) | `podman start k8s-aiops-control-plane`, then wait for `Ready` |
+| Pod in `ErrImagePull` / `ImagePullBackOff` | private GHCR package, missing tag, or no network | `podman pull <image>` **without** being logged in; make the package public; `kubectl describe pod` |
+| Pod in `ErrImageNeverPull` | manifest from before step 6 (`imagePullPolicy: Never`) | `git pull`, then `make gitops-sync` |
+| Pod killed but `reason: Error` instead of `OOMKilled` | containerd could not watch OOMKills (inotify) | raise `fs.inotify.max_user_instances`, then `rollout restart` |
+| `DemoAppCrashLooping` does not fire | fewer than 4 restarts in 5 min, or `for: 1m` not elapsed | read the `RESTARTS` column, wait, rerun `make demo-crash` |
+| Webhook received but no new `ANALYSIS_RESULT` | alert already `firing` (Alertmanager only resends it after `repeat_interval`, 4 h) or deduplication | recreate the pod to start from a clean state, or wait for the window to end |
+| The agent answers but `/health` returns 503 | Ollama or Prometheus unreachable | `make agent-health`, then the logs of the relevant pod |
+| Flux does not see a commit | 1 min interval, or repository read error | `make gitops-status`, then `kubectl -n flux-system describe gitrepository k8s-aiops-agent` |
+| A manual change disappears | Flux drift correction (5 min) | expected behaviour: go through Git |
+| `localhost:30090` already in use | another process is listening on the port | `ss -ltnp` |
 
-## Limites connues
+## Known limitations
 
-Ce projet est une démonstration locale, pas une plateforme de production. Ce
-qu'il ne couvre pas, et pourquoi :
+This project is a local demonstration, not a production platform. What it does
+not cover, and why:
 
-| Limite | Conséquence | Piste |
+| Limitation | Consequence | Possible path |
 |---|---|---|
-| Les images ne sont ni signées ni scannées | la CI construit et publie sans SBOM, sans `trivy`, sans signature `cosign` | ajouter un scan bloquant et une signature avant publication |
-| Une seule architecture | `linux/amd64` uniquement ; un Mac ARM ne pourrait pas exécuter l'image telle quelle | `platforms: linux/amd64,linux/arm64` dans buildx |
-| Le bump est poussé directement sur `main` | le commit de la CI n'est pas relu | ouvrir une PR automatique si le dépôt exige une revue |
-| Auto-guérison volontairement étroite | un seul cas (`OOMKilled`, confiance `high`), une seule action (relever la limite), plafond `512Mi`, une action par heure | ajouter une action seulement après avoir défini son dry-run et son retour arrière |
-| Le correctif mémoire est écrasé par Git | l'annotation `aiops-agent/autoheal-memory` le signale ; le prochain `apply` remet `128Mi` | reporter la valeur dans le dépôt, ou corriger la consommation de l'application |
-| Anti-doublon par alerte, pas par pod | `DemoAppCrashLooping` et `DemoAppDown` ont chacune leur empreinte : un même pod produit deux analyses LLM | dédupliquer par `namespace/pod` sur une fenêtre courte |
-| Un seul nœud kind | pas de tolérance de panne, pas de scheduling multi-nœuds, pas de test de `PodDisruptionBudget` | EKS via `terraform/`, ou un cluster kind multi-nœuds |
-| Stockage éphémère | Prometheus, Alertmanager et Grafana sont en `emptyDir` : métriques, silences et utilisateurs sont perdus au redémarrage du pod | PVC (celui d'Ollama montre le mécanisme) |
-| Aucune authentification | Prometheus, Grafana (`admin`/`admin`) et l'agent sont exposés sans TLS sur des ports de nœud | Ingress + TLS + secrets, hors périmètre d'un cluster local |
-| Terraform jamais appliqué | `terraform/` décrit un VPC multi-AZ pour un futur EKS, sans aucun `apply` | à traiter dans une étape 7 (EKS) si le coût AWS est accepté |
+| Images are scanned but not signed | Trivy fails the CI on fixable CRITICAL/HIGH CVEs before publication; nothing verifies the image's provenance at admission time | keyless `cosign` signature + an admission policy |
+| A single architecture | `linux/amd64` only; an ARM Mac could not run the image as is | `platforms: linux/amd64,linux/arm64` in buildx |
+| The bump is pushed directly to `main` | the CI commit is not reviewed | open an automatic PR if the repository requires review |
+| Deliberately narrow self-healing | a single case (`OOMKilled`, `high` confidence), a single action (raise the limit), `512Mi` ceiling, one action per hour | add an action only after defining its dry-run and its rollback |
+| The memory fix is overwritten by Git | the `aiops-agent/autoheal-memory` annotation signals it; the next `apply` puts `128Mi` back | report the value into the repository, or fix the application's consumption |
+| Deduplication per alert, not per pod | `DemoAppCrashLooping` and `DemoAppDown` each have their own fingerprint: one pod produces two LLM analyses | deduplicate by `namespace/pod` over a short window |
+| No persistent work queue | `BackgroundTasks` runs inside the pod: a restart during an analysis loses the work, and the in-memory deduplication forces a single replica | a persistent queue (Redis/RabbitMQ) or one Kubernetes `Job` per analysis, named after the alert fingerprint |
+| No NetworkPolicy | the default kind CNI (kindnet) does not enforce NetworkPolicy, so adding one here would only give false assurance | Cilium or Calico, plus a test proving that a blocked flow is actually blocked |
+| A single kind node | no fault tolerance, no multi-node scheduling, no `PodDisruptionBudget` test | EKS via `terraform/`, or a multi-node kind cluster |
+| Ephemeral storage | Prometheus, Alertmanager and Grafana use `emptyDir`: metrics, silences and users are lost when the pod restarts | PVC (Ollama's shows the mechanism) |
+| No TLS, no auth on Prometheus/Grafana | the agent's webhook requires a bearer token and Grafana's admin password comes from a Secret, but Prometheus is open and nothing uses TLS on node ports | Ingress + TLS + OIDC, out of scope for a local cluster |
+| Terraform never applied | `terraform/` describes a multi-AZ VPC for a future EKS, with no `apply` | to be handled in a step 7 (EKS) if the AWS cost is accepted |
 
-## Nettoyage
+## Cleanup
 
 ```bash
-make cluster-down   # détruit le cluster, ses volumes et le réseau kind
-make clean-images   # idem, et supprime aussi les deux images du projet
+make cluster-down   # destroys the cluster, its volumes and the kind network
+make clean-images   # same, and also removes both project images
 ```
 
-Le modèle d'Ollama vit dans un volume du cluster : il est supprimé avec lui,
-et retéléchargé (~9 Go) au prochain `make cluster-up` ou `make gitops-up`.
+The Ollama model lives in a cluster volume: it is deleted with it, and
+downloaded again (~9 GB) on the next `make cluster-up` or `make gitops-up`.
 
-Rien n'est facturé : le cluster est local, le Terraform n'est jamais appliqué
-par défaut, et GitHub Actions comme GHCR sont gratuits pour un dépôt public.
+Nothing is billed: the cluster is local, Terraform is never applied by default,
+and both GitHub Actions and GHCR are free for a public repository.
 
-## Licence
+## License
 
-MIT — voir [`LICENSE`](LICENSE). Le texte couvre le code et les manifests du
-dépôt ; les images de base et les composants tiers (kind, Prometheus, Grafana,
-Ollama, Flux…) gardent leurs licences respectives.
+MIT — see [`LICENSE`](LICENSE). The text covers the repository's code and
+manifests; base images and third-party components (kind, Prometheus, Grafana,
+Ollama, Flux…) keep their respective licenses.

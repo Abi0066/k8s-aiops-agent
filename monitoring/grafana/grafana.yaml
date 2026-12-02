@@ -70,21 +70,28 @@ spec:
               value: "true"
             - name: GF_AUTH_ANONYMOUS_ORG_ROLE
               value: "Viewer"
-            # Mot de passe admin initial, en clair : acceptable uniquement
-            # parce que Grafana n'est joignable que depuis la machine locale
-            # (kind-config.yaml lie le port à 127.0.0.1). Sur un vrai
-            # cluster, il viendrait d'un Secret (valueFrom.secretKeyRef).
+            # Mot de passe admin : aucune valeur par défaut dans un dépôt
+            # public. Le Secret est créé une fois par
+            # scripts/ensure-secrets.sh (comme le jeton du webhook) ;
+            # `make grafana-password` l'affiche en local.
+            # `optional: false` : sans Secret, le pod refuse de démarrer
+            # plutôt que de retomber sur le mot de passe par défaut de Grafana.
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: "admin"
+              valueFrom:
+                secretKeyRef:
+                  name: aiops-grafana-admin
+                  key: password
+                  optional: false
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
           ports:
             - name: http
               containerPort: 3000
-          # Pas de readOnlyRootFilesystem : Grafana écrit aussi ses logs et
-          # ses plugins dans l'image. Le reste du durcissement s'applique.
+          # Racine en lecture seule, comme les autres conteneurs : Grafana
+          # n'écrit que dans /var/lib/grafana (SQLite, plugins) et /tmp.
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           volumeMounts:
@@ -94,6 +101,8 @@ spec:
               mountPath: /etc/grafana/provisioning/dashboards
             - name: data
               mountPath: /var/lib/grafana
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests:
               memory: "128Mi"
@@ -124,6 +133,8 @@ spec:
           configMap:
             name: grafana-dashboards
         - name: data
+          emptyDir: {}
+        - name: tmp
           emptyDir: {}
 ---
 apiVersion: v1

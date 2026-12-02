@@ -9,6 +9,7 @@
 #   manifests Kubernetes       -> kustomize build + kubeconform (schéma de
 #                                 l'API, clés en double), objets Flux compris
 #   modules Terraform          -> terraform fmt + validate
+#   Dockerfiles, IaC, manifests -> trivy config (durcissement)
 #   workflows GitHub Actions   -> actionlint
 #
 # Chaque outil tourne dans un conteneur, à une version épinglée : rien à
@@ -32,6 +33,8 @@ HADOLINT_IMAGE="docker.io/hadolint/hadolint:v2.15.1"
 KUBECONFORM_IMAGE="ghcr.io/yannh/kubeconform:v0.8.0"
 KUSTOMIZE_IMAGE="registry.k8s.io/kustomize/kustomize:v5.8.2"
 TERRAFORM_IMAGE="docker.io/hashicorp/terraform:1.16.7"
+# Même version que dans infra-ci (scan des images).
+TRIVY_IMAGE="docker.io/aquasec/trivy:0.76.2"
 ACTIONLINT_IMAGE="docker.io/rhysd/actionlint:1.7.12"
 
 # Le dépôt est monté en lecture seule : aucun outil ne peut le modifier.
@@ -106,6 +109,15 @@ check "terraform" run --entrypoint sh "$TERRAFORM_IMAGE" -c '
     cd /tmp/tf/environments/dev
     terraform init -backend=false -input=false >/dev/null
     terraform validate'
+
+# Scan de configuration : Dockerfiles, Terraform et manifests Kubernetes.
+# Ce n'est pas un scan de vulnérabilités (celui-là tourne sur les images dans
+# infra-ci), c'est un scan de durcissement : conteneur privilégié, rootfs
+# inscriptible, subnet public, etc. Les exceptions justifiées sont dans
+# .trivyignore.yaml, avec une date d'expiration.
+check "trivy config" run --entrypoint trivy "$TRIVY_IMAGE" config \
+    --severity HIGH,CRITICAL --exit-code 1 -q \
+    --ignorefile /src/.trivyignore.yaml .
 
 # actionlint vérifie la syntaxe des workflows, les expressions ${{ }} et,
 # avec le shellcheck embarqué dans l'image, les scripts des étapes `run:`.

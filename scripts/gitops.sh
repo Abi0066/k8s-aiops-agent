@@ -46,6 +46,11 @@ cmd_up() {
     # (repli hors ligne), soit le kubelet les tire depuis GHCR (étape 6).
     prepare_cluster
 
+    # Le jeton du webhook n'est pas dans Git (ce serait un secret en clair) :
+    # il est créé ici, une fois. Flux ne le gère pas — il n'est pas dans
+    # deploy/, donc ni appliqué ni élagué par la Kustomization.
+    "$REPO_ROOT/scripts/ensure-secrets.sh"
+
     # 1. Installation de Flux. Deux contrôleurs suffisent :
     #      source-controller     télécharge le dépôt Git ;
     #      kustomize-controller  rend deploy/ et l'applique.

@@ -1,9 +1,51 @@
 # Changelog
 
-Les changements notables du projet, du plus récent au plus ancien. Le projet
-n'a pas de numéro de version : chaque entrée correspond à une pull request
-fusionnée dans `main`. Le format s'inspire de
-[Keep a Changelog](https://keepachangelog.com/fr/1.1.0/).
+Les changements notables du projet, du plus récent au plus ancien. Le format
+s'inspire de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le
+projet suit [SemVer](https://semver.org/lang/fr/) à partir de la v1.0.0.
+
+## Unreleased
+
+### Sécurité
+- Le mot de passe admin Grafana n'est plus `admin` en clair dans le manifest :
+  il vient du Secret `aiops-grafana-admin`, créé par
+  `scripts/ensure-secrets.sh` — ex-`ensure-webhook-token.sh`, renommé parce
+  qu'il gère désormais les deux identifiants locaux. `make grafana-password`
+  l'affiche en local, sans jamais le versionner.
+
+## v1.0.0 — 2026-11-29 : périmètre clos, durcissement
+
+Première version étiquetée. Aucun changement fonctionnel : la boucle
+diagnostic → verdict déterministe → remédiation reste celle des étapes 1 à 6.
+
+### Sécurité
+- `/webhook` exige un jeton `Bearer` (`WEBHOOK_TOKEN`), comparé en temps
+  constant. Sans jeton configuré, l'endpoint répond `503` : il refuse tout
+  plutôt que d'accepter n'importe qui (fail closed).
+- Le jeton vit dans le Secret `aiops-webhook-token`, créé une fois par
+  `scripts/ensure-webhook-token.sh`. Il n'est ni affiché, ni écrit sur le
+  disque, ni versionné.
+- Le payload brut n'est plus journalisé : seuls six champs (nom, statut,
+  empreinte, début, namespace, pod) le sont. Les annotations d'alerte peuvent
+  contenir des données internes, et ce sont aussi les champs qu'un tiers
+  contrôle s'il peut écrire dans une alerte — la surface d'injection du prompt.
+
+### Ajouté
+- `.github/dependabot.yml` : mises à jour pip, docker, actions et terraform.
+- Scan Trivy bloquant dans `infra-ci`, avant toute publication.
+- Tests unitaires de l'application de démonstration (`app/test_main.py`).
+- `strategy: Recreate` explicite sur l'agent : un seul replica, donc une seule
+  mémoire d'anti-doublon et une seule identité d'auto-guérison à la fois.
+
+### Modifié
+- Images de base épinglées par digest (`python:3.12-slim@sha256:…`), avec
+  Dependabot pour les faire évoluer.
+- `README.md` passe en anglais ; la version française devient `README.fr.md`.
+- Les workflows ne filtrent plus par `paths:` : un check requis qui ne se
+  déclenche pas laisserait chaque PR bloquée sur « Expected ».
+
+### Corrigé
+- `make test` couvre désormais l'agent **et** l'application.
 
 ## 2026-10-24 : GIF de démonstration et dernier diagnostic
 
