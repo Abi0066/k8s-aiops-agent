@@ -18,6 +18,12 @@ projet suit [SemVer](https://semver.org/lang/fr/) à partir de la v1.0.0.
   l'action suivante pendant une heure. L'agent s'abstient et indique la
   valeur à reporter dans Git ; le dry-run reste permis.
 
+### CI
+- `images-release` scanne chaque image avec Trivy avant de la publier. Avant,
+  le seul scan bloquant tournait dans `infra-ci`, en parallèle et sur une
+  autre construction : une image vulnérable pouvait partir sur GHCR puis être
+  déployée par Flux. L'image poussée est désormais exactement celle scannée.
+
 ### Sécurité
 - Le mot de passe admin Grafana n'est plus `admin` en clair dans le manifest :
   il vient du Secret `aiops-grafana-admin`, créé par
