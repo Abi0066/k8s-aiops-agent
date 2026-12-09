@@ -7,7 +7,7 @@
 # mobile, il peut pointer vers d'autres octets demain. Le digest identifie
 # exactement l'image scannée par Trivy et celle qui s'exécute. Dependabot
 # propose la mise à jour du digest chaque semaine (.github/dependabot.yml).
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Le digest ci-dessus embarque encore des paquets vulnérables, corrigés en
 # amont par Debian (HIGH) :
