@@ -99,11 +99,11 @@ jobs:
           - context: agent
             image: ghcr.io/abi0066/k8s-aiops-agent
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -117,7 +117,7 @@ jobs:
       # Flux ne déploie rien.
       # Le scan d'infra-ci ne suffit pas : il tourne en parallèle, sur une
       # autre construction, et ce workflow ne l'attend pas.
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           push: false
@@ -141,7 +141,7 @@ jobs:
       # HIGH/CRITICAL corrigeable bloque la publication, donc le bump, donc
       # le déploiement par Flux.
       - name: Scan de vulnérabilités (Trivy) avant publication
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ matrix.image }}:${{ needs.meta.outputs.tag }}
           version: v0.76.2
@@ -173,7 +173,7 @@ jobs:
       #   D=$(mktemp -d -p "$XDG_RUNTIME_DIR") && ssh-keygen -t ed25519 -N "" -C k8s-aiops-bump -f "$D/key" -q \
       #     && gh repo deploy-key add "$D/key.pub" --title k8s-aiops-bump --allow-write \
       #     && gh secret set BUMP_DEPLOY_KEY --env bump < "$D/key"; shred -u "$D/key" "$D/key.pub"; rmdir "$D"
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ssh-key: ${{ secrets.BUMP_DEPLOY_KEY }}
 

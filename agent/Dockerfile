@@ -7,19 +7,7 @@
 
 # Épinglée par DIGEST (voir app/Dockerfile pour le raisonnement) : le tag
 # `3.12-slim` est mobile, le digest ne l'est pas. Dependabot met à jour.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-
-# Mêmes correctifs que dans app/Dockerfile : libzstd1 (CVE-2026-124851) et
-# OpenSSL (CVE-2026-107494, CVE-2026-124709), tous HIGH. On installe les
-# versions corrigées pour garder le scan Trivy bloquant, sans ignorer les
-# CVE. À retirer quand l'image de base les embarque.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        libzstd1=1.5.7+dfsg-1+deb13u1 \
-        libssl3t64=3.5.10-1~deb13u1 \
-        openssl=3.5.10-1~deb13u1 \
-        openssl-provider-legacy=3.5.10-1~deb13u1 \
-    && rm -rf /var/lib/apt/lists/*
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
